@@ -1,0 +1,41 @@
+{
+  "name": "vi",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "main": "electron-dist/main.js",
+  "scripts": {
+    "dev:ui": "vite --strictPort --port 5173",
+    "dev:electron": "tsc -p tsconfig.electron.json --watch",
+    "dev:app": "wait-on tcp:5173 && wait-on ./electron-dist/main.js && electron --no-sandbox .",
+    "dev": "concurrently -k \"npm:dev:ui\" \"npm:dev:electron\" \"npm:dev:app\"",
+    "build:ui": "tsc -b && vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run build:ui && npm run build:electron",
+    "lint": "eslint .",
+    "preview": "vite preview",
+    "start": "electron --no-sandbox ."
+  },
+  "dependencies": {
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.4",
+    "@types/node": "^24.12.0",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.0",
+    "concurrently": "^9.2.1",
+    "electron": "^41.0.2",
+    "electron-builder": "^26.8.1",
+    "eslint": "^9.39.4",
+    "eslint-plugin-react-hooks": "^7.0.1",
+    "eslint-plugin-react-refresh": "^0.5.2",
+    "globals": "^17.4.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.56.1",
+    "vite": "^8.0.0",
+    "wait-on": "^9.0.4"
+  }
+}
