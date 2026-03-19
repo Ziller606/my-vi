@@ -2,7 +2,14 @@ type DownloadItem = {
   requestId: string;
   title: string;
   percent: number;
-  status: "running" | "paused" | "done" | "error" | "cancelled" | "stopped";
+  status:
+    | "queued"
+    | "running"
+    | "paused"
+    | "done"
+    | "error"
+    | "cancelled"
+    | "stopped";
   outputPath: string | null;
 };
 
@@ -10,7 +17,6 @@ type AdvancedViewProps = {
   settings: AppSettings;
   downloads: DownloadItem[];
   folderEntries: Array<{ name: string; isDirectory: boolean }>;
-  nowPlayingPath: string | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onPickFolder: () => void;
   onCancelDownload: (requestId: string) => void;
@@ -21,15 +27,11 @@ export function AdvancedView({
   settings,
   downloads,
   folderEntries,
-  nowPlayingPath,
   onUpdateSettings,
   onPickFolder,
   onCancelDownload,
   onOpenOutput,
 }: AdvancedViewProps) {
-  const mediaSrc = nowPlayingPath ? `file://${encodeURI(nowPlayingPath)}` : null;
-  const isAudio = nowPlayingPath?.toLowerCase().endsWith(".mp3");
-
   return (
     <aside className="advanced">
       <section className="card">
@@ -98,17 +100,6 @@ export function AdvancedView({
             </p>
           ))}
         </div>
-      </section>
-
-      <section className="card">
-        <h3>Media Player</h3>
-        {!mediaSrc ? (
-          <p className="small">Complete a download to preview media.</p>
-        ) : isAudio ? (
-          <audio controls src={mediaSrc} />
-        ) : (
-          <video controls src={mediaSrc} />
-        )}
       </section>
     </aside>
   );

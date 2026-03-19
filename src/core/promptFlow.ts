@@ -2,15 +2,29 @@ export type PromptContext = {
   command:
     | "download"
     | "stream"
+    | "search"
+    | "media"
+    | "spotifydownload"
+    | "spotifysearch"
+    | "spotifyplaylist"
+    | "spotifyfetch"
     | "fastdown"
     | "settings"
     | "color"
+    | "autotag"
+    | "queue"
+    | "watchmode"
+    | "dedupe"
+    | "history"
+    | "logs"
     | "pausedown"
     | "resumedown"
     | "stopdown"
     | "redodown";
   step:
     | "url"
+    | "searchQuery"
+    | "mediaSelect"
     | "playlistMode"
     | "confirm"
     | "media"
@@ -20,7 +34,20 @@ export type PromptContext = {
     | "settingsValue"
     | "colorValue"
     | "controlItem"
-    | "redoQuality";
+    | "redoQuality"
+    | "queueAction"
+    | "queueFrom"
+    | "queueTo"
+    | "queueSelect"
+    | "historyKind"
+    | "logsLevel"
+    | "dedupeMode"
+    | "toggleValue"
+    | "watchSource"
+    | "spotifyQuery"
+    | "spotifyMode"
+    | "spotifyCount"
+    | "spotifyStart";
   data: Record<string, string>;
 };
 

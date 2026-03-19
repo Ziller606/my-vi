@@ -7,6 +7,15 @@ export type AppSettings = {
   defaultQuality: "best" | "1080p" | "720p" | "audio-best";
   defaultMediaType: "audio" | "video";
   theme: "green" | "cyan" | "amber" | "white";
+  faultyBackgroundEnabled: boolean;
+  lyricsBackgroundEnabled: boolean;
+  backgroundFxLevel: "low" | "medium" | "high";
+  onlineStreamingEnabled: boolean;
+  spotifyClientId: string;
+  spotifyClientSecret: string;
+  spotifyAccessToken: string;
+  spotifyRefreshToken: string;
+  spotifyAccessTokenExpiresAt: number;
 };
 
 export const defaultSettings = (downloadsPath: string): AppSettings => ({
@@ -15,6 +24,15 @@ export const defaultSettings = (downloadsPath: string): AppSettings => ({
   defaultQuality: "best",
   defaultMediaType: "video",
   theme: "green",
+  faultyBackgroundEnabled: true,
+  lyricsBackgroundEnabled: true,
+  backgroundFxLevel: "medium",
+  onlineStreamingEnabled: true,
+  spotifyClientId: "",
+  spotifyClientSecret: "",
+  spotifyAccessToken: "",
+  spotifyRefreshToken: "",
+  spotifyAccessTokenExpiresAt: 0,
 });
 
 export function loadSettings(

@@ -1,15 +1,29 @@
 export type CommandName =
   | "help"
   | "stream"
+  | "search"
+  | "media"
+  | "spotifydownload"
+  | "spotifylogin"
+  | "spotifysearch"
+  | "spotifyplaylist"
+  | "spotifyfetch"
   | "download"
   | "settings"
   | "color"
+  | "autotag"
+  | "queue"
+  | "watchmode"
+  | "dedupe"
+  | "history"
+  | "logs"
   | "fastdown"
   | "list"
   | "pausedown"
   | "resumedown"
   | "stopdown"
   | "redodown"
+  | "backgroundfxnext"
   | "clear";
 
 export type CommandSpec = {
@@ -20,15 +34,32 @@ export type CommandSpec = {
 export const commandSpecs: CommandSpec[] = [
   { name: "help", description: "Show all commands and usage." },
   { name: "stream", description: "Paste YouTube URL, inspect it, then download." },
+  { name: "search", description: "Search YouTube by song/artist and select results." },
+  {
+    name: "media",
+    description: "Browse/play media (`media open|close|now|stop` also supported).",
+  },
+  { name: "spotifydownload", description: "Download currently playing Spotify track via search." },
+  { name: "spotifylogin", description: "Authorize Spotify account for profile playlist fetch." },
+  { name: "spotifysearch", description: "Search Spotify playlists and pick one to fetch." },
+  { name: "spotifyplaylist", description: "Fetch Spotify playlist tracks and queue downloads." },
+  { name: "spotifyfetch", description: "Fetch playlists from your Spotify profile." },
   { name: "download", description: "Interactive YouTube download flow." },
   { name: "settings", description: "Change output folder and default options." },
   { name: "color", description: "Switch terminal color theme." },
+  { name: "autotag", description: "Toggle automatic audio metadata tagging." },
+  { name: "queue", description: "Inspect and manage pending queue items." },
+  { name: "watchmode", description: "Open player for a selected downloaded item." },
+  { name: "dedupe", description: "Set dedupe mode and duplicate behavior." },
+  { name: "history", description: "Show persistent command/download history." },
+  { name: "logs", description: "Show persistent runtime log entries." },
   { name: "fastdown", description: "Download quickly using saved defaults." },
   { name: "list", description: "List downloads with item numbers." },
   { name: "pausedown", description: "Pause a running download by item number." },
   { name: "resumedown", description: "Resume a paused download by item number." },
   { name: "stopdown", description: "Stop a download by item number." },
   { name: "redodown", description: "Re-download an item by number at chosen quality." },
+  { name: "backgroundfxnext", description: "Rotate to the next random background design." },
   { name: "clear", description: "Clear terminal output log." },
 ];
 

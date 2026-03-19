@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 type LogLine = {
   id: string;
   text: string;
@@ -8,7 +10,14 @@ type DownloadItem = {
   requestId: string;
   title: string;
   percent: number;
-  status: "running" | "paused" | "done" | "error" | "cancelled" | "stopped";
+  status:
+    | "queued"
+    | "running"
+    | "paused"
+    | "done"
+    | "error"
+    | "cancelled"
+    | "stopped";
 };
 
 type TerminalViewProps = {
@@ -25,6 +34,8 @@ type TerminalViewProps = {
   onInputChange: (value: string) => void;
   onSubmit: () => void;
   onPlaylistKey: (key: string) => void;
+  onCancelSequence: () => void;
+  hasActiveSequence: boolean;
 };
 
 export function TerminalView({
@@ -36,10 +47,22 @@ export function TerminalView({
   onInputChange,
   onSubmit,
   onPlaylistKey,
+  onCancelSequence,
+  hasActiveSequence,
 }: TerminalViewProps) {
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const element = logContainerRef.current;
+    if (!element) {
+      return;
+    }
+    element.scrollTop = element.scrollHeight;
+  }, [logs]);
+
   return (
     <section className="terminal">
-      <div className="log">
+      <div className="log" ref={logContainerRef}>
         {logs.map((line) => (
           <p key={line.id} className={`line tone-${line.tone}`}>
             {line.text}
@@ -94,6 +117,11 @@ export function TerminalView({
           value={input}
           onChange={(event) => onInputChange(event.target.value)}
           onKeyDown={(event) => {
+            if (event.key === "Escape" && hasActiveSequence) {
+              event.preventDefault();
+              onCancelSequence();
+              return;
+            }
             if (!playlistPicker.open) {
               return;
             }

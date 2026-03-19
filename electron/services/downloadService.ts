@@ -11,6 +11,14 @@ export type PlaylistEntry = {
   url: string;
 };
 
+export type SearchResult = {
+  id: string;
+  title: string;
+  url: string;
+  uploader: string | null;
+  duration: number | null;
+};
+
 export type VideoInfo = {
   id: string;
   title: string;
@@ -25,11 +33,13 @@ export type VideoInfo = {
 
 export type DownloadOptions = {
   requestId: string;
+  title?: string;
   url: string;
   outputDir: string;
   mediaType: MediaType;
   format: DownloadFormat;
   quality: Quality;
+  autotag?: boolean;
 };
 
 type ProgressEvent = {
@@ -119,7 +129,15 @@ function buildFormatArgs(
   quality: Quality
 ): string[] {
   if (mediaType === "audio" || format === "mp3") {
-    return ["-x", "--audio-format", "mp3", "--audio-quality", "0"];
+    return [
+      "-f",
+      "bestaudio/best",
+      "-x",
+      "--audio-format",
+      "mp3",
+      "--audio-quality",
+      "0",
+    ];
   }
   const mp4Best = "bestvideo+bestaudio/best";
   if (quality === "1080p") {
@@ -184,6 +202,72 @@ export async function getVideoInfo(url: string): Promise<VideoInfo> {
   });
 }
 
+export async function searchYoutube(
+  query: string,
+  limit = 20
+): Promise<SearchResult[]> {
+  const boundedLimit = Math.max(1, Math.min(limit, 50));
+  const expression = `ytsearch${boundedLimit}:${query}`;
+
+  return new Promise<SearchResult[]>((resolve, reject) => {
+    const proc = spawn("yt-dlp", ["-J", "--flat-playlist", expression], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let stdout = "";
+    let stderr = "";
+
+    proc.stdout.on("data", (chunk) => {
+      stdout += chunk.toString();
+    });
+    proc.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+    });
+
+    proc.on("error", (err) => {
+      reject(new Error(`Failed to start yt-dlp search: ${err.message}`));
+    });
+
+    proc.on("close", (code) => {
+      if (code !== 0) {
+        reject(new Error(stderr.trim() || "yt-dlp search failed."));
+        return;
+      }
+      try {
+        const parsed = JSON.parse(stdout) as Record<string, unknown>;
+        const rows = Array.isArray(parsed.entries) ? parsed.entries : [];
+        const results = rows
+          .map((row) => {
+            const item = row as Record<string, unknown>;
+            const id = typeof item.id === "string" ? item.id : "";
+            if (!id) {
+              return null;
+            }
+            const title =
+              typeof item.title === "string" && item.title.trim()
+                ? item.title
+                : "Untitled";
+            const uploader =
+              typeof item.uploader === "string" ? item.uploader : null;
+            const duration =
+              typeof item.duration === "number" ? item.duration : null;
+            return {
+              id,
+              title,
+              url: `https://www.youtube.com/watch?v=${id}`,
+              uploader,
+              duration,
+            } satisfies SearchResult;
+          })
+          .filter((entry): entry is SearchResult => entry !== null);
+        resolve(results);
+      } catch (error) {
+        reject(new Error(`Unable to parse search results: ${String(error)}`));
+      }
+    });
+  });
+}
+
 export function startDownload(
   options: DownloadOptions,
   events: DownloadEvents
@@ -197,6 +281,9 @@ export function startDownload(
 
   const args = [
     ...formatArgs,
+    ...(options.autotag && (options.mediaType === "audio" || options.format === "mp3")
+      ? ["--add-metadata", "--embed-thumbnail"]
+      : []),
     "--extractor-args",
     "youtube:player_client=android,web",
     "--extractor-retries",
