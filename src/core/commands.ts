@@ -4,6 +4,8 @@ export type CommandName =
   | "search"
   | "media"
   | "spotifydownload"
+  | "youtubelogin"
+  | "podcasts"
   | "spotifylogin"
   | "spotifysearch"
   | "spotifyplaylist"
@@ -17,6 +19,7 @@ export type CommandName =
   | "dedupe"
   | "history"
   | "logs"
+  | "lyricscache"
   | "fastdown"
   | "list"
   | "pausedown"
@@ -40,6 +43,8 @@ export const commandSpecs: CommandSpec[] = [
     description: "Browse/play media (`media open|close|now|stop` also supported).",
   },
   { name: "spotifydownload", description: "Download currently playing Spotify track via search." },
+  { name: "youtubelogin", description: "Authorize YouTube account for recommendation boost." },
+  { name: "podcasts", description: "Open podcasts section in media and refresh suggestions." },
   { name: "spotifylogin", description: "Authorize Spotify account for profile playlist fetch." },
   { name: "spotifysearch", description: "Search Spotify playlists and pick one to fetch." },
   { name: "spotifyplaylist", description: "Fetch Spotify playlist tracks and queue downloads." },
@@ -53,6 +58,7 @@ export const commandSpecs: CommandSpec[] = [
   { name: "dedupe", description: "Set dedupe mode and duplicate behavior." },
   { name: "history", description: "Show persistent command/download history." },
   { name: "logs", description: "Show persistent runtime log entries." },
+  { name: "lyricscache", description: "Show or clear cached lyrics entries." },
   { name: "fastdown", description: "Download quickly using saved defaults." },
   { name: "list", description: "List downloads with item numbers." },
   { name: "pausedown", description: "Pause a running download by item number." },

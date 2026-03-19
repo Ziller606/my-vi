@@ -268,6 +268,50 @@ export async function searchYoutube(
   });
 }
 
+export async function resolveYoutubePlayableUrl(url: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const proc = spawn(
+      "yt-dlp",
+      [
+        "-f",
+        "best[ext=mp4]/best",
+        "-g",
+        "--no-playlist",
+        "--extractor-args",
+        "youtube:player_client=android,web",
+        url,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] }
+    );
+    let stdout = "";
+    let stderr = "";
+    proc.stdout.on("data", (chunk) => {
+      stdout += chunk.toString();
+    });
+    proc.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+    });
+    proc.on("error", (err) => {
+      reject(new Error(`Failed to start yt-dlp stream resolver: ${err.message}`));
+    });
+    proc.on("close", (code) => {
+      if (code !== 0) {
+        reject(new Error(stderr.trim() || "yt-dlp stream resolver failed."));
+        return;
+      }
+      const firstUrl = stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.startsWith("http://") || line.startsWith("https://"));
+      if (!firstUrl) {
+        reject(new Error("No playable stream URL resolved."));
+        return;
+      }
+      resolve(firstUrl);
+    });
+  });
+}
+
 export function startDownload(
   options: DownloadOptions,
   events: DownloadEvents

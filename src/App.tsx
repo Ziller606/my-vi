@@ -65,6 +65,23 @@ type PlaylistPickerState = {
   title: string;
 };
 
+type PromptMenuSpec = {
+  id: string;
+  title: string;
+  help: string;
+  items: string[];
+};
+
+type PodcastSuggestion = {
+  id: string;
+  source: "youtube" | "spotify";
+  title: string;
+  url: string;
+  publisher: string | null;
+  durationSec: number | null;
+  topic: string;
+};
+
 const themeColors: Record<AppSettings["theme"], string> = {
   green: "#4cff88",
   cyan: "#57f2ff",
@@ -215,6 +232,7 @@ function App() {
   const [mediaBrowserViewMode, setMediaBrowserViewMode] = useState<"masonry" | "folders">(
     "masonry"
   );
+  const [mediaBrowserSection, setMediaBrowserSection] = useState<"library" | "podcasts">("library");
   const [selectedMediaFolder, setSelectedMediaFolder] = useState<string | null>(null);
   const [mediaBrowserRect, setMediaBrowserRect] = useState({
     x: 16,
@@ -231,8 +249,12 @@ function App() {
   const [nowPlayingSource, setNowPlayingSource] = useState<"local" | "youtube" | null>(null);
   const [youtubeNowPlaying, setYoutubeNowPlaying] = useState<SearchResult | null>(null);
   const [youtubeEmbedUrl, setYoutubeEmbedUrl] = useState<string | null>(null);
+  const [youtubeDirectUrl, setYoutubeDirectUrl] = useState<string | null>(null);
+  const [youtubePlaybackMode, setYoutubePlaybackMode] = useState<"embed" | "direct">("embed");
   const [streamSuggestions, setStreamSuggestions] = useState<SearchResult[]>([]);
   const [streamSuggestionsLoading, setStreamSuggestionsLoading] = useState(false);
+  const [podcastSuggestions, setPodcastSuggestions] = useState<PodcastSuggestion[]>([]);
+  const [podcastSuggestionsLoading, setPodcastSuggestionsLoading] = useState(false);
   const [lyricsText, setLyricsText] = useState<string | null>(null);
   const [lyricsSyncedLines, setLyricsSyncedLines] = useState<SyncedLyricLine[]>([]);
   const [lyricsPlaybackSeconds, setLyricsPlaybackSeconds] = useState(0);
@@ -242,6 +264,9 @@ function App() {
   const [spotifyTracksBuffer, setSpotifyTracksBuffer] = useState<SpotifyPlaylistTrack[]>([]);
   const [spotifyPlaylistLabel, setSpotifyPlaylistLabel] = useState("");
   const [autotagEnabled, setAutotagEnabled] = useState(true);
+  const [promptMenuIndex, setPromptMenuIndex] = useState(0);
+  const [commandHistoryLocal, setCommandHistoryLocal] = useState<string[]>([]);
+  const [commandHistoryOffset, setCommandHistoryOffset] = useState(-1);
   const [playlistPicker, setPlaylistPicker] = useState<PlaylistPickerState>({
     open: false,
     items: [],
@@ -254,6 +279,7 @@ function App() {
   const bootedRef = useRef(false);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const videoPlayerRef = useRef<HTMLVideoElement | null>(null);
+  const youtubeDirectPlayerRef = useRef<HTMLVideoElement | null>(null);
   const mediaBrowserDragOffsetRef = useRef({ x: 0, y: 0 });
   const shuffleStepRef = useRef(0);
   const lyricsTextContainerRef = useRef<HTMLDivElement | null>(null);
@@ -262,11 +288,13 @@ function App() {
   const lyricsRafRef = useRef<number | null>(null);
   const lyricsLastPlaybackSecRef = useRef(-1);
   const lyricsCacheRef = useRef<LyricsCacheMap>(loadLyricsCache());
+  const historyDraftRef = useRef("");
 
   const theme = settings?.theme ?? "green";
   const accentColor = themeColors[theme];
   const onlineStreamingEnabled = settings?.onlineStreamingEnabled ?? true;
   const lyricsBackgroundEnabled = settings?.lyricsBackgroundEnabled ?? true;
+  const backgroundFxMood = settings?.backgroundFxMood ?? "normal";
   const welcomeLines = useMemo(
     () => [
       "welcome to my-vi",
@@ -379,8 +407,15 @@ function App() {
         setSettings(loadedSettings);
         const env = await api.requirements();
         const autotag = await api.autotagGet();
+        const persistedHistory = await api.historyGet("commands", 120).catch(() => ({ commands: [] }));
         setRequirements(env);
         setAutotagEnabled(autotag);
+        setCommandHistoryLocal(
+          (persistedHistory.commands ?? [])
+            .map((entry) => entry.command)
+            .filter((entry) => entry && !entry.startsWith("companion:"))
+            .slice(-300)
+        );
         pushLog("system ready. type `help` to start.", "system");
         if (!env.ytDlpInstalled) {
           pushLog(
@@ -560,7 +595,7 @@ function App() {
     if (prompt.step === "quality") return "best | 1080p | 720p | audio-best";
     if (prompt.step === "redoQuality") return "best | 1080p | 720p | audio-best";
     if (prompt.step === "settingsKey")
-      return "folder | format | quality | media | backgroundfx | lyricsbg | backgroundfxlevel | spotifyid | spotifysecret | spotifytoken | show";
+      return "folder | format | quality | media | autosort | companionapi | companionapiport | podcastsource | podcasttopics | youtubeid | backgroundfx | lyricsbg | backgroundfxlevel | backgroundfxmood | spotifyid | spotifysecret | spotifytoken | show";
     if (prompt.step === "settingsValue") return "type value or `pick` for folder dialog";
     if (prompt.step === "controlItem") return "item number from `list`";
     if (prompt.step === "queueAction") return "show | move | remove | clear | run";
@@ -569,16 +604,222 @@ function App() {
     if (prompt.step === "queueSelect") return "e.g. 1,3,5";
     if (prompt.step === "historyKind") return "commands | downloads | all";
     if (prompt.step === "logsLevel") return "all | info | warn | error";
+    if (prompt.step === "lyricsCacheAction") return "show | clear";
     if (prompt.step === "dedupeMode") return "off | id-only | id-and-path | show";
     if (prompt.step === "toggleValue") return "on | off | show";
     if (prompt.step === "watchSource") return "item number from history downloads";
     return "green | cyan | amber | white";
   }, [playlistPicker.open, prompt]);
 
+  const promptMenuSpec = useMemo<PromptMenuSpec | null>(() => {
+    if (!prompt || playlistPicker.open) {
+      return null;
+    }
+    if (prompt.step === "settingsKey") {
+      return {
+        id: "settingsKey",
+        title: "settings key",
+        help: "up/down scroll, space/enter select",
+        items: [
+          "folder",
+          "format",
+          "quality",
+          "media",
+          "autosort",
+          "companionapi",
+          "companionapiport",
+          "podcastsource",
+          "podcasttopics",
+          "youtubeid",
+          "backgroundfx",
+          "lyricsbg",
+          "backgroundfxlevel",
+          "backgroundfxmood",
+          "spotifyid",
+          "spotifysecret",
+          "spotifytoken",
+          "show",
+        ],
+      };
+    }
+    if (prompt.step === "settingsValue") {
+      const key = prompt.data.key ?? "";
+      const map: Record<string, string[]> = {
+        folder: ["pick"],
+        format: ["mp3", "mp4"],
+        quality: ["best", "1080p", "720p", "audio-best"],
+        media: ["audio", "video"],
+        autosort: ["on", "off"],
+        companionapi: ["on", "off"],
+        podcastsource: ["youtube", "spotify", "both"],
+        podcasttopics: ["show", "clear"],
+        backgroundfx: ["on", "off"],
+        lyricsbg: ["on", "off"],
+        backgroundfxlevel: ["low", "medium", "high"],
+        backgroundfxmood: ["calm", "normal", "wild"],
+      };
+      const items = map[key];
+      if (items) {
+        return {
+          id: `settingsValue:${key}`,
+          title: `settings value (${key})`,
+          help: "up/down scroll, space/enter select",
+          items,
+        };
+      }
+      return null;
+    }
+    const stepOptions: Partial<Record<PromptContext["step"], string[]>> = {
+      playlistMode: ["yes", "no"],
+      confirm: ["yes", "no"],
+      media: ["audio", "video"],
+      format: ["mp3", "mp4"],
+      quality: ["best", "1080p", "720p", "audio-best"],
+      redoQuality: ["best", "1080p", "720p", "audio-best"],
+      spotifyMode: ["select", "count", "random"],
+      queueAction: ["show", "move", "remove", "clear", "run", "select"],
+      historyKind: ["commands", "downloads", "all"],
+      logsLevel: ["all", "info", "warn", "error"],
+      lyricsCacheAction: ["show", "clear"],
+      dedupeMode: ["off", "id-only", "id-and-path", "show"],
+      toggleValue: ["on", "off", "show"],
+    };
+    const items = stepOptions[prompt.step];
+    if (!items) {
+      return null;
+    }
+    return {
+      id: `${prompt.command}:${prompt.step}`,
+      title: prompt.step,
+      help: "up/down scroll, space/enter select",
+      items,
+    };
+  }, [playlistPicker.open, prompt]);
+
+  useEffect(() => {
+    setPromptMenuIndex(0);
+  }, [promptMenuSpec?.id]);
+
   async function updateSettings(next: AppSettings) {
     const saved = await saveSettings(next);
     setSettings(saved);
   }
+
+  const handleInputChange = useCallback((value: string) => {
+    setInput(value);
+    setCommandHistoryOffset(-1);
+  }, []);
+
+  const rememberCommand = useCallback((value: string) => {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return;
+    }
+    setCommandHistoryLocal((current) => {
+      if (current[current.length - 1] === trimmed) {
+        return current;
+      }
+      const next = [...current, trimmed];
+      return next.length > 300 ? next.slice(next.length - 300) : next;
+    });
+    historyDraftRef.current = "";
+    setCommandHistoryOffset(-1);
+  }, []);
+
+  const navigateCommandHistory = useCallback(
+    (direction: "up" | "down") => {
+      if (commandHistoryLocal.length === 0) {
+        return;
+      }
+      if (direction === "up") {
+        if (commandHistoryOffset < 0) {
+          historyDraftRef.current = input;
+        }
+        const nextOffset = Math.min(commandHistoryLocal.length - 1, commandHistoryOffset + 1);
+        const index = commandHistoryLocal.length - 1 - nextOffset;
+        setCommandHistoryOffset(nextOffset);
+        setInput(commandHistoryLocal[index] ?? "");
+        return;
+      }
+      if (commandHistoryOffset <= 0) {
+        setCommandHistoryOffset(-1);
+        setInput(historyDraftRef.current);
+        return;
+      }
+      const nextOffset = commandHistoryOffset - 1;
+      const index = commandHistoryLocal.length - 1 - nextOffset;
+      setCommandHistoryOffset(nextOffset);
+      setInput(commandHistoryLocal[index] ?? "");
+    },
+    [commandHistoryLocal, commandHistoryOffset, input]
+  );
+
+  const handlePromptMenuKey = useCallback(
+    (key: string) => {
+      if (!promptMenuSpec || promptMenuSpec.items.length === 0) {
+        return;
+      }
+      if (key === "ArrowDown") {
+        setPromptMenuIndex((current) => (current + 1) % promptMenuSpec.items.length);
+        return;
+      }
+      if (key === "ArrowUp") {
+        setPromptMenuIndex(
+          (current) => (current - 1 + promptMenuSpec.items.length) % promptMenuSpec.items.length
+        );
+        return;
+      }
+      if (key === "ArrowLeft") {
+        if (!prompt) {
+          return;
+        }
+        if (prompt.step === "settingsValue") {
+          setPrompt(createPrompt("settings", "settingsKey"));
+          pushLog("back to settings key.", "system");
+          return;
+        }
+        if (prompt.step === "queueFrom") {
+          setPrompt(createPrompt("queue", "queueAction"));
+          pushLog("back to queue action.", "system");
+          return;
+        }
+        if (prompt.step === "queueTo") {
+          setPrompt(createPrompt("queue", "queueFrom"));
+          pushLog("back to queue from index.", "system");
+          return;
+        }
+        if (prompt.step === "queueSelect") {
+          setPrompt(createPrompt("queue", "queueAction"));
+          pushLog("back to queue action.", "system");
+          return;
+        }
+        if (prompt.step === "spotifyCount" && prompt.command === "spotifyplaylist") {
+          setPrompt(createPrompt("spotifyplaylist", "spotifyMode"));
+          pushLog("back to spotify mode.", "system");
+          return;
+        }
+        if (prompt.step === "spotifyStart" && prompt.command === "spotifyplaylist") {
+          let next = withPromptData(createPrompt("spotifyplaylist", "spotifyCount"), "mode", prompt.data.mode ?? "count");
+          next = withPromptData(next, "title", prompt.data.title ?? spotifyPlaylistLabel);
+          setPrompt(next);
+          pushLog("back to track count.", "system");
+          return;
+        }
+        setPrompt(null);
+        pushLog("menu back.", "system");
+        return;
+      }
+      if (key === "ArrowRight" || key === " " || key === "Enter") {
+        const chosen = promptMenuSpec.items[promptMenuIndex] ?? "";
+        if (!chosen) {
+          return;
+        }
+        setInput(chosen);
+        void handleSubmit(chosen);
+      }
+    },
+    [promptMenuIndex, promptMenuSpec, handleSubmit, prompt, pushLog, spotifyPlaylistLabel]
+  );
 
   async function startDownload(
     title: string,
@@ -986,26 +1227,38 @@ function App() {
       localElement.pause();
       localElement.currentTime = 0;
     }
-    const embedUrl = toYouTubeEmbedUrl(result.url);
-    if (!embedUrl) {
-      pushLog("unable to stream selected YouTube item.", "error");
-      return;
-    }
-    setNowPlayingSource("youtube");
-    setYoutubeNowPlaying(result);
-    setYoutubeEmbedUrl(embedUrl);
-    youtubePlaybackBaseRef.current = 0;
-    youtubePlaybackAnchorRef.current = Date.now();
-    setNowPlayingPath(null);
-    setMediaQueueIndex(null);
-    setMediaIsPlaying(true);
-    lyricsLastPlaybackSecRef.current = 0;
-    setLyricsPlaybackSeconds(0);
-    setStreamSuggestionsLoading(false);
-    setStreamSuggestions((current) =>
-      current.some((row) => row.id === result.id) ? current : [result, ...current].slice(0, 6)
-    );
-    pushLog(`streaming: ${result.title}`, "system");
+    void (async () => {
+      const embedUrl = toYouTubeEmbedUrl(result.url);
+      let directUrl: string | null = null;
+      if (api && typeof api.resolveYoutubePlayable === "function") {
+        directUrl = await api.resolveYoutubePlayable(result.url).catch(() => null);
+      }
+      if (!directUrl && !embedUrl) {
+        pushLog("unable to stream selected YouTube item.", "error");
+        return;
+      }
+      setNowPlayingSource("youtube");
+      setYoutubeNowPlaying(result);
+      setYoutubePlaybackMode(directUrl ? "direct" : "embed");
+      setYoutubeDirectUrl(directUrl);
+      setYoutubeEmbedUrl(directUrl ? null : embedUrl);
+      youtubePlaybackBaseRef.current = 0;
+      youtubePlaybackAnchorRef.current = Date.now();
+      setNowPlayingPath(null);
+      setMediaQueueIndex(null);
+      setMediaIsPlaying(true);
+      lyricsLastPlaybackSecRef.current = 0;
+      setLyricsPlaybackSeconds(0);
+      setStreamSuggestionsLoading(false);
+      setStreamSuggestions((current) =>
+        current.some((row) => row.id === result.id) ? current : [result, ...current].slice(0, 6)
+      );
+      if (directUrl) {
+        pushLog(`streaming (direct fallback): ${result.title}`, "system");
+      } else {
+        pushLog(`streaming: ${result.title}`, "system");
+      }
+    })();
   }
 
   function playMediaAtIndex(index: number): void {
@@ -1018,6 +1271,8 @@ function App() {
     setNowPlayingSource("local");
     setYoutubeNowPlaying(null);
     setYoutubeEmbedUrl(null);
+    setYoutubeDirectUrl(null);
+    setYoutubePlaybackMode("embed");
     youtubePlaybackBaseRef.current = 0;
     youtubePlaybackAnchorRef.current = null;
     setStreamSuggestionsLoading(false);
@@ -1180,6 +1435,27 @@ function App() {
 
   function toggleMediaPlayPause(): void {
     if (nowPlayingSource === "youtube") {
+      if (youtubePlaybackMode === "direct") {
+        const element = youtubeDirectPlayerRef.current;
+        if (!element) {
+          pushLog("youtube stream player unavailable.", "error");
+          return;
+        }
+        if (element.paused) {
+          ensureAudibleMedia(element);
+          youtubePlaybackAnchorRef.current = Date.now() - youtubePlaybackBaseRef.current * 1000;
+          setMediaIsPlaying(true);
+          return;
+        }
+        element.pause();
+        if (youtubePlaybackAnchorRef.current !== null) {
+          youtubePlaybackBaseRef.current = (Date.now() - youtubePlaybackAnchorRef.current) / 1000;
+        }
+        youtubePlaybackAnchorRef.current = null;
+        setMediaIsPlaying(false);
+        pushLog("youtube stream paused.", "system");
+        return;
+      }
       if (youtubeEmbedUrl) {
         if (youtubePlaybackAnchorRef.current !== null) {
           youtubePlaybackBaseRef.current = (Date.now() - youtubePlaybackAnchorRef.current) / 1000;
@@ -1221,12 +1497,18 @@ function App() {
       element.pause();
       element.currentTime = 0;
     }
+    if (youtubeDirectPlayerRef.current) {
+      youtubeDirectPlayerRef.current.pause();
+      youtubeDirectPlayerRef.current.currentTime = 0;
+    }
     setMediaIsPlaying(false);
     setNowPlayingPath(null);
     setMediaQueueIndex(null);
     setNowPlayingSource(null);
     setYoutubeNowPlaying(null);
     setYoutubeEmbedUrl(null);
+    setYoutubeDirectUrl(null);
+    setYoutubePlaybackMode("embed");
     youtubePlaybackBaseRef.current = 0;
     youtubePlaybackAnchorRef.current = null;
     lyricsLastPlaybackSecRef.current = 0;
@@ -1524,38 +1806,113 @@ function App() {
     pushLog("sequence cancelled (esc).", "system");
   }
 
-  async function openMediaBrowser(): Promise<boolean> {
+  async function refreshPodcastSuggestions(): Promise<void> {
+    if (!api || !settings) {
+      pushLog("podcasts unavailable.", "error");
+      return;
+    }
+    setPodcastSuggestionsLoading(true);
+    try {
+      const rows = await api.podcastsRecommend({
+        topics: settings.podcastInterests,
+        source: settings.podcastSource,
+        limit: 8,
+      });
+      setPodcastSuggestions(rows.slice(0, 8));
+      pushLog(`podcasts refreshed (${rows.length}).`, "system");
+    } catch (error) {
+      pushLog(`podcasts refresh failed: ${String(error)}`, "error");
+    } finally {
+      setPodcastSuggestionsLoading(false);
+    }
+  }
+
+  async function playPodcastSuggestion(item: PodcastSuggestion): Promise<void> {
+    if (!api) {
+      return;
+    }
+    if (item.source === "youtube") {
+      playYoutubeResult({
+        id: item.id.replace(/^yt:/, ""),
+        title: item.title,
+        url: item.url,
+        uploader: item.publisher,
+        duration: item.durationSec,
+      });
+      return;
+    }
+    const query = `${item.publisher ?? ""} ${item.title}`.trim();
+    const rows = await api.search(query, 6).catch(() => [] as SearchResult[]);
+    const best = rows[0];
+    if (!best) {
+      pushLog(`no youtube match found for podcast: ${item.title}`, "error");
+      return;
+    }
+    playYoutubeResult(best);
+  }
+
+  async function downloadPodcastSuggestion(item: PodcastSuggestion): Promise<void> {
+    if (!api) {
+      return;
+    }
+    if (item.source === "youtube") {
+      await startDownload(item.title, item.url, "audio", "mp3", "audio-best");
+      return;
+    }
+    const query = `${item.publisher ?? ""} ${item.title}`.trim();
+    const rows = await api.search(query, 6).catch(() => [] as SearchResult[]);
+    const best = rows[0];
+    if (!best) {
+      pushLog(`no youtube match found for download: ${item.title}`, "error");
+      return;
+    }
+    await startDownload(best.title, best.url, "audio", "mp3", "audio-best");
+  }
+
+  async function openMediaBrowser(section: "library" | "podcasts" = "library"): Promise<boolean> {
     if (!settings || !api) {
       pushLog("media scan unavailable.", "error");
       return false;
     }
-    const listing = await api.listMediaFiles(settings.outputDir);
-    if (!listing.ok) {
-      pushLog(`media scan failed: ${listing.message}`, "error");
-      return false;
+    if (section === "library") {
+      const listing = await api.listMediaFiles(settings.outputDir);
+      if (!listing.ok) {
+        pushLog(`media scan failed: ${listing.message}`, "error");
+        return false;
+      }
+      if (listing.files.length === 0) {
+        pushLog("no media files found in output folder.", "system");
+        return false;
+      }
+      const files = listing.files.slice(0, 600);
+      setMediaLibrary(files);
+      setMediaQueue(files);
+      setSelectedMediaFolder(null);
+      setMediaBrowserSection("library");
+      setMediaBrowserOpen(true);
+      pushLog(`media browser opened (${files.length} file(s)). click a tile to play.`, "system");
+      return true;
     }
-    if (listing.files.length === 0) {
-      pushLog("no media files found in output folder.", "system");
-      return false;
-    }
-    const files = listing.files.slice(0, 600);
-    setMediaLibrary(files);
-    setMediaQueue(files);
-    setSelectedMediaFolder(null);
+    setMediaBrowserSection("podcasts");
     setMediaBrowserOpen(true);
-    pushLog(`media browser opened (${files.length} file(s)). click a tile to play.`, "system");
+    if (podcastSuggestions.length === 0) {
+      await refreshPodcastSuggestions();
+    }
+    pushLog("media podcasts opened.", "system");
     return true;
   }
 
-  async function handleSubmit() {
-    const value = input.trim();
+  async function handleSubmit(rawValue?: string) {
+    const value = (rawValue ?? input).trim();
     if (!value) {
       return;
     }
     const normalized = value.toLowerCase();
 
     if (normalized === "cancel") {
-      setInput("");
+      if (typeof rawValue !== "string") {
+        setInput("");
+      }
       pushLog(`>_ ${value}`, "normal");
       cancelCurrentSequence("command");
       return;
@@ -1565,7 +1922,9 @@ function App() {
       pushLog("use arrow keys + space + enter for playlist selection, or type cancel.", "system");
       return;
     }
-    setInput("");
+    if (typeof rawValue !== "string") {
+      setInput("");
+    }
     pushLog(`>_ ${value}`, "normal");
 
     if (prompt) {
@@ -1576,7 +1935,11 @@ function App() {
     if (normalized.startsWith("media ")) {
       const mediaArg = normalized.slice("media ".length).trim();
       if (mediaArg === "open") {
-        await openMediaBrowser();
+        await openMediaBrowser("library");
+        return;
+      }
+      if (mediaArg === "podcasts") {
+        await openMediaBrowser("podcasts");
         return;
       }
       if (mediaArg === "close") {
@@ -1605,7 +1968,7 @@ function App() {
         return;
       }
       pushLog(
-        "unknown media subcommand. use: media open | media close | media now | media stop",
+        "unknown media subcommand. use: media open | media podcasts | media close | media now | media stop",
         "error"
       );
       return;
@@ -1625,6 +1988,7 @@ function App() {
       pushLog("unknown command. type `help`.", "error");
       return;
     }
+    rememberCommand(value);
     void api?.appendCommand(value);
 
     if (command === "clear") {
@@ -1686,6 +2050,12 @@ function App() {
       return;
     }
 
+    if (command === "lyricscache") {
+      setPrompt(createPrompt("lyricscache", "lyricsCacheAction"));
+      pushLog("lyrics cache action? (show|clear)", "system");
+      return;
+    }
+
     if (command === "watchmode") {
       await printHistory("downloads");
       setPrompt(createPrompt("watchmode", "watchSource"));
@@ -1696,6 +2066,11 @@ function App() {
     if (command === "search") {
       setPrompt(createPrompt("search", "searchQuery"));
       pushLog("search query (song, artist, or both):", "system");
+      return;
+    }
+
+    if (command === "podcasts") {
+      await openMediaBrowser("podcasts");
       return;
     }
 
@@ -1722,6 +2097,27 @@ function App() {
         }
       } catch (error) {
         pushLog(`spotify login failed: ${String(error)}`, "error");
+      }
+      return;
+    }
+
+    if (command === "youtubelogin") {
+      if (!api) {
+        pushLog("youtube integration unavailable.", "error");
+        return;
+      }
+      try {
+        pushLog("opening youtube login in browser...", "system");
+        const result = await api.youtubeLogin();
+        if (result.ok) {
+          const loadedSettings = await loadSettings();
+          setSettings(loadedSettings);
+          pushLog("youtube login successful.", "system");
+        } else {
+          pushLog("youtube login failed.", "error");
+        }
+      } catch (error) {
+        pushLog(`youtube login failed: ${String(error)}`, "error");
       }
       return;
     }
@@ -1826,7 +2222,7 @@ function App() {
     if (command === "settings") {
       setPrompt(createPrompt("settings", "settingsKey"));
       pushLog(
-        "settings key? (folder|format|quality|media|backgroundfx|lyricsbg|backgroundfxlevel|spotifyid|spotifysecret|spotifytoken|show)",
+        "settings key? (folder|format|quality|media|autosort|companionapi|companionapiport|podcastsource|podcasttopics|youtubeid|backgroundfx|lyricsbg|backgroundfxlevel|backgroundfxmood|spotifyid|spotifysecret|spotifytoken|show)",
         "system"
       );
       return;
@@ -1837,6 +2233,20 @@ function App() {
       pushLog("theme? (green|cyan|amber|white)", "system");
     }
   }
+
+  useEffect(() => {
+    if (!api || typeof api.onCompanionCommand !== "function") {
+      return;
+    }
+    return api.onCompanionCommand((event) => {
+      const command = event.command?.trim();
+      if (!command) {
+        return;
+      }
+      pushLog(`companion (${event.source}) > ${command}`, "system");
+      void handleSubmit(command);
+    });
+  }, [api, handleSubmit, pushLog]);
 
   async function handlePromptInput(ctx: PromptContext, value: string) {
     if (!settings) {
@@ -2415,6 +2825,25 @@ function App() {
       return;
     }
 
+    if (ctx.step === "lyricsCacheAction" && ctx.command === "lyricscache") {
+      if (normalized === "show") {
+        const entries = Object.keys(lyricsCacheRef.current).length;
+        const approxSize = JSON.stringify(lyricsCacheRef.current).length;
+        pushLog(`lyrics cache: ${entries} entries (~${approxSize} bytes).`, "system");
+        setPrompt(null);
+        return;
+      }
+      if (normalized === "clear") {
+        lyricsCacheRef.current = {};
+        saveLyricsCache({});
+        pushLog("lyrics cache cleared.", "system");
+        setPrompt(null);
+        return;
+      }
+      pushLog("lyrics cache action must be show|clear.", "error");
+      return;
+    }
+
     if (ctx.step === "watchSource" && ctx.command === "watchmode") {
       if (!api) {
         return;
@@ -2459,9 +2888,16 @@ function App() {
           "format",
           "quality",
           "media",
+          "autosort",
+          "companionapi",
+          "companionapiport",
+          "podcastsource",
+          "podcasttopics",
+          "youtubeid",
           "backgroundfx",
           "lyricsbg",
           "backgroundfxlevel",
+          "backgroundfxmood",
           "spotifyid",
           "spotifysecret",
           "spotifytoken",
@@ -2515,6 +2951,126 @@ function App() {
         setPrompt(null);
         return;
       }
+      if (key === "autosort") {
+        if (normalized !== "on" && normalized !== "off") {
+          pushLog("autosort must be on or off.", "error");
+          return;
+        }
+        const enabled = normalized === "on";
+        await updateSettings({
+          ...settings,
+          autoSortByType: enabled,
+        });
+        pushLog(`auto sort ${enabled ? "enabled" : "disabled"}.`, "system");
+        setPrompt(null);
+        return;
+      }
+      if (key === "companionapi") {
+        if (normalized !== "on" && normalized !== "off") {
+          pushLog("companionapi must be on or off.", "error");
+          return;
+        }
+        const enabled = normalized === "on";
+        await updateSettings({
+          ...settings,
+          companionApiEnabled: enabled,
+        });
+        pushLog(
+          `companion API ${enabled ? "enabled" : "disabled"} on port ${settings.companionApiPort}.`,
+          "system"
+        );
+        setPrompt(null);
+        return;
+      }
+      if (key === "companionapiport") {
+        const port = Number.parseInt(value.trim(), 10);
+        if (!Number.isFinite(port) || port < 1024 || port > 65535) {
+          pushLog("companionapiport must be between 1024 and 65535.", "error");
+          return;
+        }
+        await updateSettings({
+          ...settings,
+          companionApiPort: port,
+        });
+        pushLog(`companion API port set to ${port}.`, "system");
+        setPrompt(null);
+        return;
+      }
+      if (key === "podcastsource") {
+        if (!["youtube", "spotify", "both"].includes(normalized)) {
+          pushLog("podcastsource must be youtube|spotify|both.", "error");
+          return;
+        }
+        await updateSettings({
+          ...settings,
+          podcastSource: normalized as AppSettings["podcastSource"],
+        });
+        pushLog(`podcast source set to ${normalized}.`, "system");
+        setPrompt(null);
+        return;
+      }
+      if (key === "podcasttopics") {
+        const raw = value.trim();
+        if (normalized === "show") {
+          pushLog(`podcast topics: ${settings.podcastInterests.join(", ") || "(none)"}`, "system");
+          setPrompt(null);
+          return;
+        }
+        if (normalized === "clear") {
+          await updateSettings({
+            ...settings,
+            podcastInterests: [],
+          });
+          pushLog("podcast topics cleared.", "system");
+          setPrompt(null);
+          return;
+        }
+        if (raw.toLowerCase().startsWith("add ")) {
+          const topic = raw.slice(4).trim();
+          if (!topic) {
+            pushLog("usage: add <topic>", "error");
+            return;
+          }
+          const next = Array.from(
+            new Set([...settings.podcastInterests, topic].map((entry) => entry.trim()).filter(Boolean))
+          );
+          await updateSettings({
+            ...settings,
+            podcastInterests: next,
+          });
+          pushLog(`topic added: ${topic}`, "system");
+          setPrompt(null);
+          return;
+        }
+        if (raw.toLowerCase().startsWith("remove ")) {
+          const topic = raw.slice(7).trim().toLowerCase();
+          if (!topic) {
+            pushLog("usage: remove <topic>", "error");
+            return;
+          }
+          const next = settings.podcastInterests.filter(
+            (entry) => entry.trim().toLowerCase() !== topic
+          );
+          await updateSettings({
+            ...settings,
+            podcastInterests: next,
+          });
+          pushLog(`topic removed: ${topic}`, "system");
+          setPrompt(null);
+          return;
+        }
+        pushLog("podcasttopics: use show|clear|add <topic>|remove <topic>", "error");
+        return;
+      }
+      if (key === "youtubeid") {
+        await updateSettings({
+          ...settings,
+          youtubeClientId: value.trim(),
+        });
+        pushLog("youtube client id saved.", "system");
+        setPrompt(null);
+        return;
+      }
       if (key === "backgroundfx") {
         if (normalized !== "on" && normalized !== "off") {
           pushLog("backgroundfx must be on or off.", "error");
@@ -2556,6 +3112,19 @@ function App() {
           backgroundFxLevel: normalized as AppSettings["backgroundFxLevel"],
         });
         pushLog(`background effect level set to ${normalized}.`, "system");
+        setPrompt(null);
+        return;
+      }
+      if (key === "backgroundfxmood") {
+        if (!["calm", "normal", "wild"].includes(normalized)) {
+          pushLog("backgroundfxmood must be calm|normal|wild.", "error");
+          return;
+        }
+        await updateSettings({
+          ...settings,
+          backgroundFxMood: normalized as AppSettings["backgroundFxMood"],
+        });
+        pushLog(`background effect mood set to ${normalized}.`, "system");
         setPrompt(null);
         return;
       }
@@ -3092,7 +3661,16 @@ function App() {
     return (Math.sin(lyricsPlaybackSeconds * speed) + 1) / 2;
   }, [lyricsPlaybackSeconds, mediaIsPlaying, songMotionSeed]);
 
-  const songMotionSpeed = useMemo(() => 0.8 + (songMotionSeed % 9) * 0.12, [songMotionSeed]);
+  const songMotionSpeed = useMemo(() => {
+    const base = 0.8 + (songMotionSeed % 9) * 0.12;
+    const moodMultiplierMap: Record<AppSettings["backgroundFxMood"], number> = {
+      calm: 0.72,
+      normal: 1,
+      wild: 1.38,
+    };
+    const multiplier = moodMultiplierMap[backgroundFxMood] ?? 1;
+    return base * multiplier;
+  }, [backgroundFxMood, songMotionSeed]);
   const songMotionHueShift = useMemo(() => (songMotionSeed % 14) - 7, [songMotionSeed]);
   const backgroundParticles = useMemo(() => {
     const count = 22;
@@ -3403,9 +3981,21 @@ function App() {
           promptHint={promptHint}
           downloads={activeDownloads}
           playlistPicker={playlistPicker}
-          onInputChange={setInput}
+          promptMenu={{
+            open: Boolean(promptMenuSpec && !playlistPicker.open),
+            title: promptMenuSpec?.title ?? "",
+            help: promptMenuSpec?.help ?? "",
+            items: promptMenuSpec?.items ?? [],
+            activeIndex: promptMenuIndex,
+          }}
+          onInputChange={handleInputChange}
           onSubmit={handleSubmit}
           onPlaylistKey={handlePlaylistKey}
+          onPromptMenuKey={handlePromptMenuKey}
+          onHistoryNav={navigateCommandHistory}
+          historyNavEnabled={
+            !playlistPicker.open && !promptMenuSpec && !prompt && !mediaBrowserOpen
+          }
           onCancelSequence={() => cancelCurrentSequence("escape")}
           hasActiveSequence={Boolean(prompt) || playlistPicker.open || mediaBrowserOpen}
         />
@@ -3455,21 +4045,42 @@ function App() {
               setMediaBrowserDragging(true);
             }}
           >
-            <p>media browser ({mediaLibrary.length})</p>
+            <p>
+              {mediaBrowserSection === "podcasts"
+                ? `media podcasts (${podcastSuggestions.length})`
+                : `media browser (${mediaLibrary.length})`}
+            </p>
             <div className="media-browser-actions">
               <button
                 onMouseDown={(event) => event.stopPropagation()}
                 onClick={() => setMediaBrowserViewMode("masonry")}
-                className={mediaBrowserViewMode === "masonry" ? "is-active" : ""}
+                className={mediaBrowserSection === "library" && mediaBrowserViewMode === "masonry" ? "is-active" : ""}
               >
                 tiles
               </button>
               <button
                 onMouseDown={(event) => event.stopPropagation()}
                 onClick={() => setMediaBrowserViewMode("folders")}
-                className={mediaBrowserViewMode === "folders" ? "is-active" : ""}
+                className={mediaBrowserSection === "library" && mediaBrowserViewMode === "folders" ? "is-active" : ""}
               >
                 folders
+              </button>
+              <button
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={() => setMediaBrowserSection("library")}
+                className={mediaBrowserSection === "library" ? "is-active" : ""}
+              >
+                library
+              </button>
+              <button
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={() => {
+                  setMediaBrowserSection("podcasts");
+                  void refreshPodcastSuggestions();
+                }}
+                className={mediaBrowserSection === "podcasts" ? "is-active" : ""}
+              >
+                podcasts
               </button>
             </div>
             <button
@@ -3479,7 +4090,41 @@ function App() {
               close
             </button>
           </div>
-          {mediaBrowserViewMode === "masonry" ? (
+          {mediaBrowserSection === "podcasts" ? (
+            <section className="podcast-panel">
+              <div className="podcast-panel-header">
+                <p className="media-group-title">
+                  topics: {settings.podcastInterests.join(", ") || "(none)"} | source:{" "}
+                  {settings.podcastSource}
+                </p>
+                <button onClick={() => void refreshPodcastSuggestions()}>refresh</button>
+              </div>
+              {podcastSuggestionsLoading ? (
+                <p className="podcast-empty">loading podcasts...</p>
+              ) : podcastSuggestions.length === 0 ? (
+                <p className="podcast-empty">
+                  no podcasts yet. set topics in settings -&gt; podcasttopics
+                </p>
+              ) : (
+                <div className="podcast-list">
+                  {podcastSuggestions.slice(0, 8).map((item) => (
+                    <div key={item.id} className="podcast-item">
+                      <div className="podcast-meta">
+                        <p className="podcast-title">{item.title}</p>
+                        <p className="podcast-sub">
+                          {item.source} · {item.publisher ?? "unknown"} · {item.topic}
+                        </p>
+                      </div>
+                      <div className="podcast-actions">
+                        <button onClick={() => void playPodcastSuggestion(item)}>play</button>
+                        <button onClick={() => void downloadPodcastSuggestion(item)}>download</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : mediaBrowserViewMode === "masonry" ? (
             <div className="media-group-list">
               {groupedMediaLibrary.map((group) => (
                 <section key={group.label} className="media-group">
@@ -3644,7 +4289,31 @@ function App() {
             )}
           </div>
           {nowPlayingSource === "youtube" && youtubeNowPlaying ? (
-            youtubeEmbedUrl ? (
+            youtubePlaybackMode === "direct" && youtubeDirectUrl ? (
+              <video
+                ref={youtubeDirectPlayerRef}
+                className="mini-media-element mini-media-video"
+                src={youtubeDirectUrl}
+                autoPlay
+                onPlay={() => setMediaIsPlaying(true)}
+                onPause={() => setMediaIsPlaying(false)}
+                onEnded={handleMediaEnded}
+                onLoadedMetadata={(event) => ensureAudibleMedia(event.currentTarget)}
+                onError={async () => {
+                  const embedUrl = toYouTubeEmbedUrl(youtubeNowPlaying.url);
+                  if (embedUrl) {
+                    setYoutubePlaybackMode("embed");
+                    setYoutubeEmbedUrl(embedUrl);
+                    setYoutubeDirectUrl(null);
+                    setMediaIsPlaying(true);
+                    pushLog("direct stream failed. switched to embed mode.", "system");
+                    return;
+                  }
+                  setMediaIsPlaying(false);
+                  pushLog("youtube playback failed for this video (blocked/unavailable).", "error");
+                }}
+              />
+            ) : youtubeEmbedUrl ? (
               <iframe
                 className="mini-youtube-frame"
                 src={youtubeEmbedUrl}

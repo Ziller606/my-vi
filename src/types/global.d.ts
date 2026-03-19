@@ -11,12 +11,24 @@ type AppSettings = {
   faultyBackgroundEnabled: boolean;
   lyricsBackgroundEnabled: boolean;
   backgroundFxLevel: "low" | "medium" | "high";
+  backgroundFxMood: "calm" | "normal" | "wild";
+  autoSortByType: boolean;
+  companionApiEnabled: boolean;
+  companionApiPort: number;
   onlineStreamingEnabled: boolean;
+  podcastInterests: string[];
+  podcastSource: "youtube" | "spotify" | "both";
+  podcastAutoRefreshEnabled: boolean;
   spotifyClientId: string;
   spotifyClientSecret: string;
   spotifyAccessToken: string;
   spotifyRefreshToken: string;
   spotifyAccessTokenExpiresAt: number;
+  youtubeClientId: string;
+  youtubeLoginEnabled: boolean;
+  youtubeAccessToken: string;
+  youtubeRefreshToken: string;
+  youtubeAccessTokenExpiresAt: number;
 };
 
 type VideoInfo = {
@@ -133,6 +145,16 @@ type SpotifyPlaylistSummary = {
   tracksTotal: number;
 };
 
+type PodcastSuggestion = {
+  id: string;
+  source: "youtube" | "spotify";
+  title: string;
+  url: string;
+  publisher: string | null;
+  durationSec: number | null;
+  topic: string;
+};
+
 type DownloadOptions = {
   requestId: string;
   title?: string;
@@ -160,6 +182,7 @@ interface Window {
     openPath: (targetPath: string) => Promise<void>;
     getInfo: (url: string) => Promise<VideoInfo>;
     search: (query: string, limit?: number) => Promise<SearchResult[]>;
+    resolveYoutubePlayable: (url: string) => Promise<string>;
     spotifyCurrentTrack: () => Promise<{
       title: string;
       artist: string;
@@ -172,6 +195,12 @@ interface Window {
     spotifySearchPlaylists: (query: string, limit?: number) => Promise<SpotifyPlaylistSummary[]>;
     spotifyUserPlaylists: (limit?: number) => Promise<SpotifyPlaylistSummary[]>;
     spotifyLogin: () => Promise<{ ok: boolean }>;
+    youtubeLogin: () => Promise<{ ok: boolean }>;
+    podcastsRecommend: (options?: {
+      topics?: string[];
+      source?: "youtube" | "spotify" | "both";
+      limit?: number;
+    }) => Promise<PodcastSuggestion[]>;
     startDownload: (options: DownloadOptions) => Promise<{ started: boolean }>;
     cancelDownload: (requestId: string) => Promise<{ cancelled: boolean }>;
     pauseDownload: (requestId: string) => Promise<{ paused: boolean }>;
@@ -208,5 +237,6 @@ interface Window {
     onDownloadResumed: (callback: (event: DownloadStateEvent) => void) => () => void;
     onDownloadStopped: (callback: (event: DownloadStateEvent) => void) => () => void;
     onQueueState: (callback: (event: RuntimeQueueState) => void) => () => void;
+    onCompanionCommand: (callback: (event: { command: string; source: "rest" | "ws" }) => void) => () => void;
   };
 }

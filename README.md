@@ -14,7 +14,11 @@ It combines CLI-style commands with modern UI conveniences like progress bars, q
   - current-track to YouTube (`spotifydownload`)
   - playlist search/fetch (`spotifysearch`, `spotifyplaylist`, `spotifyfetch`)
   - OAuth login (`spotifylogin`)
+- Podcast suggestions panel in media (`podcasts`) from YouTube + Spotify
+- YouTube OAuth login for recommendation boost (`youtubelogin`)
 - Animated terminal-themed backgrounds and lyric overlay
+- Optional localhost Companion API (REST + WebSocket command bridge)
+- Spotify secrets/tokens stored in OS keychain (`keytar`)
 - Linux AppImage packaging (`npm run dist:linux`)
 
 ## Quick Start (Development)
@@ -48,13 +52,33 @@ Output artifact:
 - `queue`, `list`, `pausedown`, `resumedown`, `stopdown`, `redodown`
 - `autotag`, `dedupe`, `history`, `logs`
 - `spotifydownload`, `spotifylogin`, `spotifysearch`, `spotifyplaylist`, `spotifyfetch`
+- `podcasts`, `youtubelogin`
 - `settings`, `color`, `backgroundfxnext`, `clear`, `cancel`
+
+Podcast-related settings keys:
+
+- `podcastsource` -> `youtube|spotify|both`
+- `podcasttopics` -> `show|clear|add <topic>|remove <topic>`
+- `youtubeid` -> Google OAuth client id
+
+### Companion API Mode
+
+Enable from terminal settings:
+
+- `settings` -> `companionapi` -> `on`
+- `settings` -> `companionapiport` -> `43822` (or your port)
+
+Endpoints (localhost only):
+
+- `GET /health`
+- `POST /command` with JSON body `{ "command": "help" }`
+- `WS /ws` send `{ "type": "command", "command": "help" }`
 
 ## Runtime Dependencies (Ubuntu)
 
 ```bash
 sudo apt update
-sudo apt install -y ffmpeg playerctl
+sudo apt install -y ffmpeg playerctl libsecret-1-0
 python3 -m pip install -U yt-dlp --break-system-packages
 ```
 

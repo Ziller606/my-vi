@@ -5,6 +5,7 @@ export type PromptContext = {
     | "search"
     | "media"
     | "spotifydownload"
+    | "podcasts"
     | "spotifysearch"
     | "spotifyplaylist"
     | "spotifyfetch"
@@ -17,6 +18,7 @@ export type PromptContext = {
     | "dedupe"
     | "history"
     | "logs"
+    | "lyricscache"
     | "pausedown"
     | "resumedown"
     | "stopdown"
@@ -41,13 +43,17 @@ export type PromptContext = {
     | "queueSelect"
     | "historyKind"
     | "logsLevel"
+    | "lyricsCacheAction"
     | "dedupeMode"
     | "toggleValue"
     | "watchSource"
     | "spotifyQuery"
     | "spotifyMode"
     | "spotifyCount"
-    | "spotifyStart";
+    | "spotifyStart"
+    | "podcastAction"
+    | "podcastTopic"
+    | "podcastSource";
   data: Record<string, string>;
 };
 

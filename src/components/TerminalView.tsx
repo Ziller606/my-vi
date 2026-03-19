@@ -31,9 +31,19 @@ type TerminalViewProps = {
     activeIndex: number;
     selectedIndexes: Set<number>;
   };
+  promptMenu: {
+    open: boolean;
+    title: string;
+    help: string;
+    items: string[];
+    activeIndex: number;
+  };
   onInputChange: (value: string) => void;
   onSubmit: () => void;
   onPlaylistKey: (key: string) => void;
+  onPromptMenuKey: (key: string) => void;
+  onHistoryNav: (direction: "up" | "down") => void;
+  historyNavEnabled: boolean;
   onCancelSequence: () => void;
   hasActiveSequence: boolean;
 };
@@ -44,9 +54,13 @@ export function TerminalView({
   promptHint,
   downloads,
   playlistPicker,
+  promptMenu,
   onInputChange,
   onSubmit,
   onPlaylistKey,
+  onPromptMenuKey,
+  onHistoryNav,
+  historyNavEnabled,
   onCancelSequence,
   hasActiveSequence,
 }: TerminalViewProps) {
@@ -105,6 +119,23 @@ export function TerminalView({
         </div>
       )}
 
+      {promptMenu.open && (
+        <div className="picker-panel">
+          <p className="picker-help">{promptMenu.help}</p>
+          <p className="picker-help">menu: {promptMenu.title}</p>
+          <div className="picker-list">
+            {promptMenu.items.map((item, index) => {
+              const active = index === promptMenu.activeIndex;
+              return (
+                <p key={`${item}-${index}`} className={`picker-item ${active ? "is-active" : ""}`}>
+                  [{active ? "x" : " "}] {item}
+                </p>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <form
         className="prompt-row"
         onSubmit={(event) => {
@@ -123,6 +154,26 @@ export function TerminalView({
               return;
             }
             if (!playlistPicker.open) {
+              if (promptMenu.open) {
+                if (
+                  event.key === "ArrowUp" ||
+                  event.key === "ArrowDown" ||
+                  event.key === "ArrowLeft" ||
+                  event.key === "ArrowRight" ||
+                  event.key === " " ||
+                  event.key === "Enter"
+                ) {
+                  event.preventDefault();
+                  onPromptMenuKey(event.key);
+                  return;
+                }
+                return;
+              }
+              if (historyNavEnabled && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+                event.preventDefault();
+                onHistoryNav(event.key === "ArrowUp" ? "up" : "down");
+                return;
+              }
               return;
             }
             if (

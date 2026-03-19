@@ -10,12 +10,24 @@ export type AppSettings = {
   faultyBackgroundEnabled: boolean;
   lyricsBackgroundEnabled: boolean;
   backgroundFxLevel: "low" | "medium" | "high";
+  backgroundFxMood: "calm" | "normal" | "wild";
+  autoSortByType: boolean;
+  companionApiEnabled: boolean;
+  companionApiPort: number;
   onlineStreamingEnabled: boolean;
+  podcastInterests: string[];
+  podcastSource: "youtube" | "spotify" | "both";
+  podcastAutoRefreshEnabled: boolean;
   spotifyClientId: string;
   spotifyClientSecret: string;
   spotifyAccessToken: string;
   spotifyRefreshToken: string;
   spotifyAccessTokenExpiresAt: number;
+  youtubeClientId: string;
+  youtubeLoginEnabled: boolean;
+  youtubeAccessToken: string;
+  youtubeRefreshToken: string;
+  youtubeAccessTokenExpiresAt: number;
 };
 
 export const defaultSettings = (downloadsPath: string): AppSettings => ({
@@ -27,12 +39,24 @@ export const defaultSettings = (downloadsPath: string): AppSettings => ({
   faultyBackgroundEnabled: true,
   lyricsBackgroundEnabled: true,
   backgroundFxLevel: "medium",
+  backgroundFxMood: "normal",
+  autoSortByType: true,
+  companionApiEnabled: false,
+  companionApiPort: 43822,
   onlineStreamingEnabled: true,
+  podcastInterests: ["technology", "business", "ai"],
+  podcastSource: "both",
+  podcastAutoRefreshEnabled: true,
   spotifyClientId: "",
   spotifyClientSecret: "",
   spotifyAccessToken: "",
   spotifyRefreshToken: "",
   spotifyAccessTokenExpiresAt: 0,
+  youtubeClientId: "",
+  youtubeLoginEnabled: false,
+  youtubeAccessToken: "",
+  youtubeRefreshToken: "",
+  youtubeAccessTokenExpiresAt: 0,
 });
 
 export function loadSettings(

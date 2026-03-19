@@ -75,6 +75,8 @@ const api = {
     ipcRenderer.invoke("download:getInfo", url) as Promise<VideoInfoWithEntries>,
   search: (query: string, limit = 20) =>
     ipcRenderer.invoke("download:search", query, limit) as Promise<SearchResult[]>,
+  resolveYoutubePlayable: (url: string) =>
+    ipcRenderer.invoke("youtube:resolvePlayable", url) as Promise<string>,
   spotifyCurrentTrack: () =>
     ipcRenderer.invoke("spotify:currentTrack") as Promise<{
       title: string;
@@ -96,6 +98,23 @@ const api = {
       Array<{ id: string; name: string; owner: string; url: string; tracksTotal: number }>
     >,
   spotifyLogin: () => ipcRenderer.invoke("spotify:login") as Promise<{ ok: boolean }>,
+  youtubeLogin: () => ipcRenderer.invoke("youtube:login") as Promise<{ ok: boolean }>,
+  podcastsRecommend: (options?: {
+    topics?: string[];
+    source?: "youtube" | "spotify" | "both";
+    limit?: number;
+  }) =>
+    ipcRenderer.invoke("podcasts:recommend", options) as Promise<
+      Array<{
+        id: string;
+        source: "youtube" | "spotify";
+        title: string;
+        url: string;
+        publisher: string | null;
+        durationSec: number | null;
+        topic: string;
+      }>
+    >,
   startDownload: (options: DownloadOptions) =>
     ipcRenderer.invoke("download:start", options) as Promise<{ started: boolean }>,
   cancelDownload: (requestId: string) =>
@@ -189,6 +208,16 @@ const api = {
     const listener = (_evt: unknown, payload: QueueStateEvent) => callback(payload);
     ipcRenderer.on("runtime:queueState", listener);
     return () => ipcRenderer.off("runtime:queueState", listener);
+  },
+  onCompanionCommand: (
+    callback: (event: { command: string; source: "rest" | "ws" }) => void
+  ) => {
+    const listener = (
+      _evt: unknown,
+      payload: { command: string; source: "rest" | "ws" }
+    ) => callback(payload);
+    ipcRenderer.on("companion:command", listener);
+    return () => ipcRenderer.off("companion:command", listener);
   },
 };
 

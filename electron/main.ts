@@ -1,13 +1,15 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
-import { readdirSync, statSync } from "node:fs";
+import { app, BrowserWindow, dialog, ipcMain, session, shell } from "electron";
+import { existsSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { WebSocketServer } from "ws";
 import {
   checkYtDlpExists,
   getVideoInfo,
+  resolveYoutubePlayableUrl,
   searchYoutube,
   startDownload,
   type DownloadOptions,
@@ -18,6 +20,10 @@ import {
   saveSettings,
   type AppSettings,
 } from "./services/settingsService.js";
+import {
+  hydrateSpotifySecrets,
+  persistSpotifySecrets,
+} from "./services/secretService.js";
 import {
   loadRuntimeState,
   saveRuntimeState,
@@ -44,6 +50,10 @@ let activeTask: QueueTask | null = null;
 let queueRunRemaining: number | null = null;
 const spotifyCallbackPort = 43821;
 const spotifyRedirectUri = `http://127.0.0.1:${spotifyCallbackPort}/callback`;
+const youtubeCallbackPort = 43823;
+const youtubeRedirectUri = `http://127.0.0.1:${youtubeCallbackPort}/callback`;
+let companionHttpServer: ReturnType<typeof createServer> | null = null;
+let companionWsServer: WebSocketServer | null = null;
 
 type MediaFileEntry = {
   absolutePath: string;
@@ -160,6 +170,40 @@ function scanMediaFiles(rootPath: string): MediaFileEntry[] {
   return results.sort((a, b) => b.downloadedAt - a.downloadedAt);
 }
 
+function autoSortMediaFilesByType(rootPath: string): void {
+  const audioDir = join(rootPath, "audio");
+  const videoDir = join(rootPath, "video");
+  mkdirSync(audioDir, { recursive: true });
+  mkdirSync(videoDir, { recursive: true });
+  const entries = readdirSync(rootPath, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isFile()) {
+      continue;
+    }
+    const extension = extname(entry.name).toLowerCase();
+    const targetRoot = audioExtensions.has(extension)
+      ? audioDir
+      : videoExtensions.has(extension)
+        ? videoDir
+        : null;
+    if (!targetRoot) {
+      continue;
+    }
+    const source = join(rootPath, entry.name);
+    let target = join(targetRoot, entry.name);
+    if (source === target) {
+      continue;
+    }
+    if (existsSync(target)) {
+      const dot = entry.name.lastIndexOf(".");
+      const base = dot > 0 ? entry.name.slice(0, dot) : entry.name;
+      const ext = dot > 0 ? entry.name.slice(dot) : "";
+      target = join(targetRoot, `${base}-${Date.now()}${ext}`);
+    }
+    renameSync(source, target);
+  }
+}
+
 function normalizeSpotifyArtist(raw: string): string {
   return raw
     .replace(/^variant\s+string\s+/, "")
@@ -223,6 +267,16 @@ type SpotifyPlaylistSummary = {
   tracksTotal: number;
 };
 
+type PodcastSuggestion = {
+  id: string;
+  source: "youtube" | "spotify";
+  title: string;
+  url: string;
+  publisher: string | null;
+  durationSec: number | null;
+  topic: string;
+};
+
 function extractSpotifyPlaylistId(input: string): string {
   const trimmed = input.trim();
   const uriMatch = trimmed.match(/^spotify:playlist:([A-Za-z0-9]+)$/i);
@@ -247,7 +301,7 @@ function extractSpotifyPlaylistId(input: string): string {
 
 function isSpotifyLikedReference(input: string): boolean {
   const trimmed = input.trim().toLowerCase();
-  if (trimmed === "spotify:liked") {
+  if (trimmed === "spotify:liked" || trimmed === "liked" || trimmed === "liked songs") {
     return true;
   }
   if (trimmed.includes("open.spotify.com/collection/tracks")) {
@@ -473,6 +527,181 @@ async function ensureSpotifyUserAccess(settings: AppSettings): Promise<{
   throw new Error("Spotify user token missing. Run spotifylogin (or set settings -> spotifytoken).");
 }
 
+async function youtubeOAuthLogin(settings: AppSettings): Promise<{
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
+}> {
+  const clientId = settings.youtubeClientId?.trim();
+  if (!clientId) {
+    throw new Error("YouTube client id missing. Set it using: settings -> youtubeid.");
+  }
+  const state = toBase64Url(randomBytes(16));
+  const codeVerifier = toBase64Url(randomBytes(64));
+  const codeChallenge = createPkceChallenge(codeVerifier);
+  const scope = ["https://www.googleapis.com/auth/youtube.readonly"].join(" ");
+  const authUrl =
+    "https://accounts.google.com/o/oauth2/v2/auth?" +
+    new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: youtubeRedirectUri,
+      code_challenge_method: "S256",
+      code_challenge: codeChallenge,
+      access_type: "offline",
+      include_granted_scopes: "true",
+      prompt: "consent",
+      scope,
+      state,
+    }).toString();
+
+  const authCode = await new Promise<string>((resolve, reject) => {
+    const server = createServer((req, res) => {
+      try {
+        const reqUrl = new URL(req.url ?? "/", youtubeRedirectUri);
+        if (reqUrl.pathname !== "/callback") {
+          res.statusCode = 404;
+          res.end("Not found.");
+          return;
+        }
+        const returnedState = reqUrl.searchParams.get("state") ?? "";
+        const code = reqUrl.searchParams.get("code") ?? "";
+        const error = reqUrl.searchParams.get("error");
+
+        if (error) {
+          res.statusCode = 400;
+          res.end("YouTube login failed. You can close this window.");
+          reject(new Error(`YouTube login rejected: ${error}`));
+          return;
+        }
+        if (!code || returnedState !== state) {
+          res.statusCode = 400;
+          res.end("YouTube login invalid state/code. You can close this window.");
+          reject(new Error("YouTube callback state validation failed."));
+          return;
+        }
+        res.statusCode = 200;
+        res.end("YouTube login successful. Return to the app.");
+        resolve(code);
+      } catch (error) {
+        reject(error);
+      } finally {
+        setTimeout(() => server.close(), 50);
+      }
+    });
+
+    server.on("error", (error) => {
+      reject(new Error(`YouTube callback server failed: ${String(error)}`));
+    });
+
+    server.listen(youtubeCallbackPort, "127.0.0.1", () => {
+      void shell.openExternal(authUrl);
+    });
+
+    setTimeout(() => {
+      reject(new Error("YouTube login timed out. Retry youtubelogin."));
+      server.close();
+    }, 2 * 60 * 1000);
+  });
+
+  const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code: authCode,
+      redirect_uri: youtubeRedirectUri,
+      client_id: clientId,
+      code_verifier: codeVerifier,
+    }).toString(),
+  });
+  if (!tokenResponse.ok) {
+    const text = await tokenResponse.text();
+    throw new Error(`YouTube token exchange failed (${tokenResponse.status}): ${text || "unknown error"}`);
+  }
+  const payload = (await tokenResponse.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+  };
+  if (!payload.access_token || !payload.refresh_token) {
+    throw new Error("YouTube token exchange missing access/refresh token.");
+  }
+  const expiresIn = payload.expires_in ?? 3600;
+  return {
+    accessToken: payload.access_token,
+    refreshToken: payload.refresh_token,
+    expiresAt: Date.now() + expiresIn * 1000,
+  };
+}
+
+async function refreshYoutubeUserAccess(settings: AppSettings): Promise<{
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
+}> {
+  const refreshToken = settings.youtubeRefreshToken?.trim();
+  const clientId = settings.youtubeClientId?.trim();
+  if (!refreshToken || !clientId) {
+    throw new Error("YouTube refresh unavailable. Run youtubelogin.");
+  }
+  const response = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+      client_id: clientId,
+    }).toString(),
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`YouTube token refresh failed (${response.status}): ${text || "unknown error"}`);
+  }
+  const payload = (await response.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+  };
+  if (!payload.access_token) {
+    throw new Error("YouTube token refresh missing access token.");
+  }
+  const expiresIn = payload.expires_in ?? 3600;
+  return {
+    accessToken: payload.access_token,
+    refreshToken: payload.refresh_token ?? refreshToken,
+    expiresAt: Date.now() + expiresIn * 1000,
+  };
+}
+
+async function ensureYoutubeUserAccess(settings: AppSettings): Promise<{
+  accessToken: string;
+  updatedSettings?: AppSettings;
+}> {
+  const token = settings.youtubeAccessToken?.trim();
+  const expiresAt = settings.youtubeAccessTokenExpiresAt ?? 0;
+  if (token && expiresAt > Date.now() + 60_000) {
+    return { accessToken: token };
+  }
+  if (settings.youtubeRefreshToken?.trim()) {
+    const refreshed = await refreshYoutubeUserAccess(settings);
+    return {
+      accessToken: refreshed.accessToken,
+      updatedSettings: {
+        ...settings,
+        youtubeAccessToken: refreshed.accessToken,
+        youtubeRefreshToken: refreshed.refreshToken,
+        youtubeAccessTokenExpiresAt: refreshed.expiresAt,
+        youtubeLoginEnabled: true,
+      },
+    };
+  }
+  if (token) {
+    return { accessToken: token };
+  }
+  throw new Error("YouTube user token missing. Run youtubelogin.");
+}
+
 async function fetchSpotifyPlaylistTracksByToken(
   playlistInput: string,
   accessToken: string
@@ -635,7 +864,7 @@ async function fetchSpotifyPlaylistTracks(
     const ensured = await ensureSpotifyUserAccess(settings);
     const result = await fetchSpotifyPlaylistTracksByToken(playlistInput, ensured.accessToken);
     if (ensured.updatedSettings) {
-      saveSettings(settingsFile, ensured.updatedSettings);
+      await saveAppSettings(ensured.updatedSettings);
     }
     return result;
   } catch (error) {
@@ -723,9 +952,25 @@ async function fetchSpotifyUserPlaylists(
         url: "spotify:liked",
         tracksTotal: liked.total ?? 0,
       });
+    } else if (rows.length < maxRows) {
+      rows.push({
+        id: "liked",
+        name: "Liked Songs",
+        owner: "you",
+        url: "spotify:liked",
+        tracksTotal: 0,
+      });
     }
   } catch {
-    // ignore liked-song summary errors, continue with playlists
+    if (rows.length < maxRows) {
+      rows.push({
+        id: "liked",
+        name: "Liked Songs",
+        owner: "you",
+        url: "spotify:liked",
+        tracksTotal: 0,
+      });
+    }
   }
 
   while (nextUrl && rows.length < maxRows) {
@@ -767,6 +1012,225 @@ async function fetchSpotifyUserPlaylists(
   }
 
   return rows.slice(0, maxRows);
+}
+
+function normalizePodcastKey(input: string): string {
+  return input.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function rankPodcastSuggestion(item: PodcastSuggestion, topic: string): number {
+  const haystack = `${item.title} ${item.publisher ?? ""}`.toLowerCase();
+  let score = 0;
+  if (haystack.includes("podcast")) score += 5;
+  if (haystack.includes(topic.toLowerCase())) score += 4;
+  if (item.durationSec && item.durationSec > 600) score += 1;
+  return score;
+}
+
+async function fetchYoutubeSubscriptionSeeds(accessToken: string): Promise<string[]> {
+  const response = await fetch(
+    "https://www.googleapis.com/youtube/v3/subscriptions?part=snippet&mine=true&maxResults=12",
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+  if (!response.ok) {
+    return [];
+  }
+  const payload = (await response.json()) as {
+    items?: Array<{ snippet?: { title?: string } }>;
+  };
+  return (payload.items ?? [])
+    .map((item) => item.snippet?.title?.trim() ?? "")
+    .filter(Boolean)
+    .slice(0, 6);
+}
+
+async function fetchYoutubePodcastSuggestions(
+  topics: string[],
+  settings: AppSettings,
+  limit: number
+): Promise<PodcastSuggestion[]> {
+  const cleanTopics = topics.map((topic) => topic.trim()).filter(Boolean);
+  if (cleanTopics.length === 0) {
+    return [];
+  }
+  const sourceRows: PodcastSuggestion[] = [];
+  let seedQueries: string[] = [];
+  if (settings.youtubeLoginEnabled) {
+    try {
+      const ensured = await ensureYoutubeUserAccess(settings);
+      if (ensured.updatedSettings) {
+        await saveAppSettings(ensured.updatedSettings);
+      }
+      const channels = await fetchYoutubeSubscriptionSeeds(ensured.accessToken);
+      seedQueries = channels.map((channel) => `${channel} podcast`).slice(0, 4);
+    } catch {
+      seedQueries = [];
+    }
+  }
+  const perQuery = Math.max(3, Math.min(8, limit));
+  const queries = [...cleanTopics.map((topic) => `podcast ${topic}`), ...seedQueries];
+  for (const query of queries.slice(0, 10)) {
+    const rows = await searchYoutube(query, perQuery).catch(() => []);
+    for (const row of rows) {
+      sourceRows.push({
+        id: `yt:${row.id}`,
+        source: "youtube",
+        title: row.title,
+        url: row.url,
+        publisher: row.uploader,
+        durationSec: row.duration,
+        topic: cleanTopics.find((topic) => query.toLowerCase().includes(topic.toLowerCase())) ?? "general",
+      });
+    }
+  }
+  const dedupe = new Map<string, PodcastSuggestion>();
+  for (const row of sourceRows) {
+    if (!dedupe.has(row.id)) {
+      dedupe.set(row.id, row);
+    }
+  }
+  return [...dedupe.values()]
+    .sort((a, b) => rankPodcastSuggestion(b, b.topic) - rankPodcastSuggestion(a, a.topic))
+    .slice(0, limit);
+}
+
+async function fetchSpotifyPodcastSuggestions(
+  topics: string[],
+  settings: AppSettings,
+  limit: number
+): Promise<PodcastSuggestion[]> {
+  const cleanTopics = topics.map((topic) => topic.trim()).filter(Boolean);
+  if (cleanTopics.length === 0) {
+    return [];
+  }
+  let token = "";
+  try {
+    token = await getSpotifyAccessToken(settings);
+  } catch {
+    return [];
+  }
+  const rows: PodcastSuggestion[] = [];
+  const perTopic = Math.max(3, Math.min(7, limit));
+  for (const topic of cleanTopics.slice(0, 8)) {
+    const response = await fetch(
+      `https://api.spotify.com/v1/search?type=episode,show&market=US&limit=${perTopic}&q=${encodeURIComponent(`podcast ${topic}`)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    ).catch(() => null);
+    if (!response || !response.ok) {
+      continue;
+    }
+    const payload = (await response.json()) as {
+      episodes?: {
+        items?: Array<{
+          id?: string;
+          name?: string;
+          external_urls?: { spotify?: string };
+          show?: { name?: string };
+          duration_ms?: number;
+        }>;
+      };
+      shows?: {
+        items?: Array<{
+          id?: string;
+          name?: string;
+          external_urls?: { spotify?: string };
+          publisher?: string;
+        }>;
+      };
+    };
+    for (const episode of payload.episodes?.items ?? []) {
+      const id = episode.id?.trim();
+      const url = episode.external_urls?.spotify?.trim();
+      const title = episode.name?.trim();
+      if (!id || !url || !title) {
+        continue;
+      }
+      rows.push({
+        id: `sp-ep:${id}`,
+        source: "spotify",
+        title,
+        url,
+        publisher: episode.show?.name?.trim() || null,
+        durationSec:
+          typeof episode.duration_ms === "number" ? Math.floor(episode.duration_ms / 1000) : null,
+        topic,
+      });
+    }
+    for (const show of payload.shows?.items ?? []) {
+      const id = show.id?.trim();
+      const url = show.external_urls?.spotify?.trim();
+      const title = show.name?.trim();
+      if (!id || !url || !title) {
+        continue;
+      }
+      rows.push({
+        id: `sp-show:${id}`,
+        source: "spotify",
+        title: `${title} (show)`,
+        url,
+        publisher: show.publisher?.trim() || null,
+        durationSec: null,
+        topic,
+      });
+    }
+  }
+  const dedupe = new Map<string, PodcastSuggestion>();
+  for (const row of rows) {
+    if (!dedupe.has(row.id)) {
+      dedupe.set(row.id, row);
+    }
+  }
+  return [...dedupe.values()]
+    .sort((a, b) => rankPodcastSuggestion(b, b.topic) - rankPodcastSuggestion(a, a.topic))
+    .slice(0, limit);
+}
+
+async function fetchPodcastRecommendations(
+  settings: AppSettings,
+  options?: { topics?: string[]; source?: "youtube" | "spotify" | "both"; limit?: number }
+): Promise<PodcastSuggestion[]> {
+  const topics =
+    (options?.topics ?? settings.podcastInterests)
+      .map((topic) => topic.trim())
+      .filter(Boolean)
+      .slice(0, 8) || [];
+  if (topics.length === 0) {
+    return [];
+  }
+  const source = options?.source ?? settings.podcastSource;
+  const limit = Math.max(4, Math.min(options?.limit ?? 8, 20));
+  const [youtubeRows, spotifyRows] = await Promise.all([
+    source === "spotify" ? Promise.resolve([]) : fetchYoutubePodcastSuggestions(topics, settings, limit * 2),
+    source === "youtube" ? Promise.resolve([]) : fetchSpotifyPodcastSuggestions(topics, settings, limit * 2),
+  ]);
+  const merged: PodcastSuggestion[] = [];
+  if (source === "both") {
+    const max = Math.max(youtubeRows.length, spotifyRows.length);
+    for (let i = 0; i < max; i += 1) {
+      if (youtubeRows[i]) merged.push(youtubeRows[i]);
+      if (spotifyRows[i]) merged.push(spotifyRows[i]);
+    }
+  } else if (source === "youtube") {
+    merged.push(...youtubeRows);
+  } else {
+    merged.push(...spotifyRows);
+  }
+  const seen = new Set<string>();
+  const unique: PodcastSuggestion[] = [];
+  for (const item of merged) {
+    const key = normalizePodcastKey(`${item.title}|${item.publisher ?? ""}`);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    unique.push(item);
+    if (unique.length >= limit) {
+      break;
+    }
+  }
+  return unique.slice(0, limit);
 }
 
 function taskPathKey(task: QueueTask): string {
@@ -927,10 +1391,137 @@ function createWindow(): void {
   }
 }
 
+async function loadAppSettings(): Promise<AppSettings> {
+  const settings = loadSettings(settingsFile, app.getPath("downloads"));
+  return hydrateSpotifySecrets(settings);
+}
+
+async function saveAppSettings(settings: AppSettings): Promise<AppSettings> {
+  const sanitized = await persistSpotifySecrets(settings);
+  saveSettings(settingsFile, sanitized);
+  return hydrateSpotifySecrets(sanitized);
+}
+
+function stopCompanionApi(): void {
+  if (companionWsServer) {
+    companionWsServer.clients.forEach((client) => client.close());
+    companionWsServer.close();
+    companionWsServer = null;
+  }
+  if (companionHttpServer) {
+    companionHttpServer.close();
+    companionHttpServer = null;
+  }
+}
+
+function startCompanionApi(settings: AppSettings): void {
+  stopCompanionApi();
+  if (!settings.companionApiEnabled) {
+    return;
+  }
+  const port = Math.max(1024, Math.min(settings.companionApiPort || 43822, 65535));
+  const dispatchCommand = (command: string, source: "rest" | "ws") => {
+    const trimmed = command.trim();
+    if (!trimmed) {
+      return;
+    }
+    appendCommandHistory(`companion:${trimmed}`);
+    logRuntime("info", "companion command received", { source, command: trimmed });
+    broadcast("companion:command", { command: trimmed, source });
+  };
+  companionHttpServer = createServer((req, res) => {
+    const requestUrl = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+    if (req.method === "GET" && requestUrl.pathname === "/health") {
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ ok: true, service: "my-vi-companion", port }));
+      return;
+    }
+    if (req.method === "POST" && requestUrl.pathname === "/command") {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk.toString();
+      });
+      req.on("end", () => {
+        try {
+          const payload = JSON.parse(body || "{}") as { command?: string };
+          if (!payload.command?.trim()) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ ok: false, message: "Missing command" }));
+            return;
+          }
+          dispatchCommand(payload.command, "rest");
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ ok: true }));
+        } catch {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, message: "Invalid JSON body" }));
+        }
+      });
+      return;
+    }
+    res.statusCode = 404;
+    res.end("Not found");
+  });
+  companionWsServer = new WebSocketServer({ noServer: true });
+  companionHttpServer.on("upgrade", (request, socket, head) => {
+    const upgradeUrl = new URL(request.url ?? "/", `http://127.0.0.1:${port}`);
+    if (upgradeUrl.pathname !== "/ws") {
+      socket.destroy();
+      return;
+    }
+    companionWsServer?.handleUpgrade(request, socket, head, (ws) => {
+      companionWsServer?.emit("connection", ws, request);
+    });
+  });
+  companionWsServer.on("connection", (ws) => {
+    ws.send(JSON.stringify({ type: "ready", ok: true }));
+    ws.on("message", (message) => {
+      try {
+        const payload = JSON.parse(String(message)) as { type?: string; command?: string };
+        const command =
+          payload.type === "command" && payload.command
+            ? payload.command
+            : typeof payload.command === "string"
+              ? payload.command
+              : String(message);
+        dispatchCommand(command, "ws");
+        ws.send(JSON.stringify({ type: "ack", ok: true }));
+      } catch {
+        ws.send(JSON.stringify({ type: "error", ok: false, message: "Invalid message" }));
+      }
+    });
+  });
+  companionHttpServer.listen(port, "127.0.0.1", () => {
+    logRuntime("info", "companion API listening", { port: String(port) });
+  });
+}
+
+function configureYoutubeEmbedHeaders(): void {
+  const ses = session.defaultSession;
+  const youtubeUrls = [
+    "https://www.youtube.com/*",
+    "https://*.youtube.com/*",
+    "https://i.ytimg.com/*",
+    "https://*.googlevideo.com/*",
+  ];
+  ses.webRequest.onBeforeSendHeaders({ urls: youtubeUrls }, (details, callback) => {
+    const headers = {
+      ...details.requestHeaders,
+      Referer: "https://www.youtube.com/",
+      Origin: "https://www.youtube.com",
+    };
+    callback({ requestHeaders: headers });
+  });
+}
+
 app.whenReady().then(() => {
   runtimeState = loadRuntimeState(runtimeFile);
   queue = [...runtimeState.queue];
+  configureYoutubeEmbedHeaders();
   createWindow();
+  void loadAppSettings().then((settings) => startCompanionApi(settings));
   processQueue();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -940,6 +1531,7 @@ app.whenReady().then(() => {
 });
 
 app.on("window-all-closed", () => {
+  stopCompanionApi();
   if (process.platform !== "darwin") {
     app.quit();
   }
@@ -949,13 +1541,14 @@ ipcMain.handle("env:requirements", () => ({
   ytDlpInstalled: checkYtDlpExists(),
 }));
 
-ipcMain.handle("settings:load", () => {
-  return loadSettings(settingsFile, app.getPath("downloads"));
+ipcMain.handle("settings:load", async () => {
+  return loadAppSettings();
 });
 
-ipcMain.handle("settings:save", (_evt, settings: AppSettings) => {
-  saveSettings(settingsFile, settings);
-  return settings;
+ipcMain.handle("settings:save", async (_evt, settings: AppSettings) => {
+  const saved = await saveAppSettings(settings);
+  startCompanionApi(saved);
+  return saved;
 });
 
 ipcMain.handle("system:pickFolder", async () => {
@@ -987,6 +1580,10 @@ ipcMain.handle("system:listDir", (_evt, targetPath: string) => {
 
 ipcMain.handle("media:list", (_evt, rootPath: string) => {
   try {
+    const currentSettings = loadSettings(settingsFile, app.getPath("downloads"));
+    if (currentSettings.autoSortByType) {
+      autoSortMediaFilesByType(rootPath);
+    }
     const files = scanMediaFiles(rootPath).slice(0, 1000);
     return { ok: true, files };
   } catch (error) {
@@ -1009,31 +1606,35 @@ ipcMain.handle("download:search", async (_evt, query: string, limit?: number) =>
   return searchYoutube(query, limit ?? 20);
 });
 
+ipcMain.handle("youtube:resolvePlayable", async (_evt, url: string) => {
+  return resolveYoutubePlayableUrl(url);
+});
+
 ipcMain.handle("spotify:currentTrack", () => {
   return getSpotifyCurrentTrack();
 });
 
 ipcMain.handle("spotify:playlistTracks", async (_evt, playlistUrl: string) => {
-  const currentSettings = loadSettings(settingsFile, app.getPath("downloads"));
+  const currentSettings = await loadAppSettings();
   return fetchSpotifyPlaylistTracks(playlistUrl, currentSettings);
 });
 
 ipcMain.handle("spotify:searchPlaylists", async (_evt, query: string, limit?: number) => {
-  const currentSettings = loadSettings(settingsFile, app.getPath("downloads"));
+  const currentSettings = await loadAppSettings();
   return searchSpotifyPlaylists(query, currentSettings, limit ?? 15);
 });
 
 ipcMain.handle("spotify:userPlaylists", async (_evt, limit?: number) => {
-  const currentSettings = loadSettings(settingsFile, app.getPath("downloads"));
+  const currentSettings = await loadAppSettings();
   const ensured = await ensureSpotifyUserAccess(currentSettings);
   if (ensured.updatedSettings) {
-    saveSettings(settingsFile, ensured.updatedSettings);
+    await saveAppSettings(ensured.updatedSettings);
   }
   return fetchSpotifyUserPlaylists(ensured.accessToken, limit ?? 50);
 });
 
 ipcMain.handle("spotify:login", async () => {
-  const currentSettings = loadSettings(settingsFile, app.getPath("downloads"));
+  const currentSettings = await loadAppSettings();
   const tokens = await spotifyOAuthLogin(currentSettings);
   const nextSettings: AppSettings = {
     ...currentSettings,
@@ -1041,16 +1642,46 @@ ipcMain.handle("spotify:login", async () => {
     spotifyRefreshToken: tokens.refreshToken,
     spotifyAccessTokenExpiresAt: tokens.expiresAt,
   };
-  saveSettings(settingsFile, nextSettings);
+  await saveAppSettings(nextSettings);
   return { ok: true };
 });
 
+ipcMain.handle("youtube:login", async () => {
+  const currentSettings = await loadAppSettings();
+  const tokens = await youtubeOAuthLogin(currentSettings);
+  const nextSettings: AppSettings = {
+    ...currentSettings,
+    youtubeAccessToken: tokens.accessToken,
+    youtubeRefreshToken: tokens.refreshToken,
+    youtubeAccessTokenExpiresAt: tokens.expiresAt,
+    youtubeLoginEnabled: true,
+  };
+  await saveAppSettings(nextSettings);
+  return { ok: true };
+});
+
+ipcMain.handle(
+  "podcasts:recommend",
+  async (
+    _evt,
+    options?: { topics?: string[]; source?: "youtube" | "spotify" | "both"; limit?: number }
+  ) => {
+    const currentSettings = await loadAppSettings();
+    return fetchPodcastRecommendations(currentSettings, options);
+  }
+);
+
 ipcMain.handle("download:start", (_evt, options: DownloadOptions) => {
+  const currentSettings = loadSettings(settingsFile, app.getPath("downloads"));
+  const outputDir = currentSettings.autoSortByType
+    ? join(options.outputDir, options.mediaType === "audio" ? "audio" : "video")
+    : options.outputDir;
+  mkdirSync(outputDir, { recursive: true });
   const task: QueueTask = {
     id: options.requestId,
     title: options.title ?? options.requestId,
     url: options.url,
-    outputDir: options.outputDir,
+    outputDir,
     mediaType: options.mediaType,
     format: options.format,
     quality: options.quality,

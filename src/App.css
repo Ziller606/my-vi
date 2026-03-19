@@ -1287,6 +1287,68 @@ progress {
   gap: 0.8rem;
 }
 
+.podcast-panel {
+  overflow: auto;
+  padding: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.podcast-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.podcast-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.podcast-item {
+  border: 1px solid #1f1f1f;
+  background: rgba(0, 0, 0, 0.24);
+  padding: 0.4rem 0.45rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.podcast-meta {
+  min-width: 0;
+}
+
+.podcast-title {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #d9ffe8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.podcast-sub {
+  margin: 0.15rem 0 0;
+  font-size: 0.68rem;
+  color: #95bca2;
+  text-transform: lowercase;
+}
+
+.podcast-actions {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.podcast-empty {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #95bca2;
+}
+
 .media-folder-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
