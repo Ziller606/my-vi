@@ -48,6 +48,9 @@ export type QueueTask = {
   quality: Quality;
   createdAt: number;
   videoId: string | null;
+  taskType: "yt-dlp" | "grab";
+  grabConcurrency?: number;
+  playlistGroupDir?: string;
 };
 
 export type RuntimeState = {

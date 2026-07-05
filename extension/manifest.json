@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "VI Downloader",
+  "version": "1.0.0",
+  "description": "Send browser downloads and detected video streams to VI at full speed",
+  "permissions": [
+    "downloads",
+    "scripting",
+    "storage",
+    "notifications",
+    "activeTab",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://localhost:43822/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "VI Downloader",
+    "default_badge_text": ""
+  }
+}

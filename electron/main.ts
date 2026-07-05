@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, screen, session, shell } from "electron";
 import { existsSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -15,6 +15,13 @@ import {
   type DownloadOptions,
   type ManagedDownload,
 } from "./services/downloadService.js";
+import {
+  checkAria2cExists,
+  detectFilenameFromUrl,
+  startGrab,
+  type GrabOptions,
+  type ManagedGrab,
+} from "./services/grabService.js";
 import {
   loadSettings,
   saveSettings,
@@ -43,7 +50,12 @@ if (process.platform === "linux") {
 }
 const settingsFile = join(app.getPath("userData"), "yt-cli-settings.json");
 const runtimeFile = join(app.getPath("userData"), "yt-cli-runtime.json");
+const VI_DOWNLOADS = join(app.getPath("home"), "VI-Downloads");
+const VI_TEMP = join(VI_DOWNLOADS, ".tmp");
+mkdirSync(VI_DOWNLOADS, { recursive: true });
+mkdirSync(VI_TEMP, { recursive: true });
 const managedDownloads = new Map<string, ManagedDownload>();
+const managedGrabs = new Map<string, ManagedGrab>();
 let runtimeState: RuntimeState = loadRuntimeState(runtimeFile);
 let queue: QueueTask[] = [...runtimeState.queue];
 let activeTask: QueueTask | null = null;
@@ -54,6 +66,23 @@ const youtubeCallbackPort = 43823;
 const youtubeRedirectUri = `http://127.0.0.1:${youtubeCallbackPort}/callback`;
 let companionHttpServer: ReturnType<typeof createServer> | null = null;
 let companionWsServer: WebSocketServer | null = null;
+let mainWindow: BrowserWindow | null = null;
+let pinnedPlayerWindow: BrowserWindow | null = null;
+let pinnedTopmostInterval: ReturnType<typeof setInterval> | null = null;
+let latestPlayerState: {
+  visible: boolean;
+  label: string | null;
+  source: "local" | "youtube" | null;
+  isPlaying: boolean;
+  isAudio: boolean;
+  artworkUrl: string | null;
+  onlineStreamingEnabled: boolean;
+  mediaShuffle: boolean;
+  repeatMode: "all" | "one";
+  canDownloadStream: boolean;
+  streamSuggestions: Array<{ id: string; title: string; uploader: string | null; url: string }>;
+  streamSuggestionsLoading: boolean;
+} | null = null;
 
 type MediaFileEntry = {
   absolutePath: string;
@@ -87,6 +116,15 @@ function persistRuntimeState(): void {
 
 function broadcast(channel: string, payload: unknown): void {
   BrowserWindow.getAllWindows().forEach((win) => {
+    win.webContents.send(channel, payload);
+  });
+}
+
+function broadcastExcept(senderId: number, channel: string, payload: unknown): void {
+  BrowserWindow.getAllWindows().forEach((win) => {
+    if (win.webContents.id === senderId) {
+      return;
+    }
     win.webContents.send(channel, payload);
   });
 }
@@ -170,35 +208,57 @@ function scanMediaFiles(rootPath: string): MediaFileEntry[] {
   return results.sort((a, b) => b.downloadedAt - a.downloadedAt);
 }
 
-function autoSortMediaFilesByType(rootPath: string): void {
-  const audioDir = join(rootPath, "audio");
-  const videoDir = join(rootPath, "video");
-  mkdirSync(audioDir, { recursive: true });
-  mkdirSync(videoDir, { recursive: true });
+const PARTIAL_EXTENSIONS = new Set([
+  ".part", ".aria2", ".ytdl", ".crdownload",
+  ".tmp", ".download", ".incomplete", ".!qb", ".opdownload",
+]);
+const PARTIAL_PREFIXES = [".~"];
+
+const IDM_SORT_RULES: Array<{ folder: string; extensions: Set<string> }> = [
+  { folder: "Videos",     extensions: new Set([".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".flv", ".wmv", ".ts", ".vob", ".3gp", ".m2ts"]) },
+  { folder: "Music",      extensions: new Set([".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma", ".aiff", ".alac", ".mid", ".midi"]) },
+  { folder: "Programs",   extensions: new Set([".exe", ".msi", ".deb", ".rpm", ".appimage", ".dmg", ".pkg", ".snap", ".flatpak", ".sh", ".run", ".bin", ".apk"]) },
+  { folder: "Documents",  extensions: new Set([".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".odt", ".csv", ".epub", ".mobi", ".rtf", ".md", ".pages", ".numbers"]) },
+  { folder: "Compressed", extensions: new Set([".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar", ".zst", ".lz4", ".cab", ".iso", ".img"]) },
+  { folder: "Images",     extensions: new Set([".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".bmp", ".tiff", ".heic", ".avif", ".raw", ".psd", ".xcf"]) },
+];
+
+function autoSortFiles(rootPath: string, mode: "media" | "idm", destRoot?: string): void {
+  const outputRoot = destRoot ?? rootPath;
   const entries = readdirSync(rootPath, { withFileTypes: true });
   for (const entry of entries) {
-    if (!entry.isFile()) {
-      continue;
-    }
+    if (!entry.isFile()) continue;
     const extension = extname(entry.name).toLowerCase();
-    const targetRoot = audioExtensions.has(extension)
-      ? audioDir
-      : videoExtensions.has(extension)
-        ? videoDir
-        : null;
-    if (!targetRoot) {
-      continue;
+
+    // Never move partial/temp files
+    if (PARTIAL_EXTENSIONS.has(extension)) continue;
+    if (PARTIAL_PREFIXES.some((p) => entry.name.startsWith(p))) continue;
+    if (entry.name.endsWith("~")) continue;
+
+    let targetFolder: string | null = null;
+    if (mode === "media") {
+      if (audioExtensions.has(extension)) targetFolder = "Music";
+      else if (videoExtensions.has(extension)) targetFolder = "Videos";
+    } else {
+      for (const rule of IDM_SORT_RULES) {
+        if (rule.extensions.has(extension)) {
+          targetFolder = rule.folder;
+          break;
+        }
+      }
     }
+
+    if (!targetFolder) continue;
+    const targetDir = join(outputRoot, targetFolder);
+    mkdirSync(targetDir, { recursive: true });
     const source = join(rootPath, entry.name);
-    let target = join(targetRoot, entry.name);
-    if (source === target) {
-      continue;
-    }
+    let target = join(targetDir, entry.name);
+    if (source === target) continue;
     if (existsSync(target)) {
       const dot = entry.name.lastIndexOf(".");
       const base = dot > 0 ? entry.name.slice(0, dot) : entry.name;
       const ext = dot > 0 ? entry.name.slice(dot) : "";
-      target = join(targetRoot, `${base}-${Date.now()}${ext}`);
+      target = join(targetDir, `${base}-${Date.now()}${ext}`);
     }
     renameSync(source, target);
   }
@@ -301,7 +361,16 @@ function extractSpotifyPlaylistId(input: string): string {
 
 function isSpotifyLikedReference(input: string): boolean {
   const trimmed = input.trim().toLowerCase();
-  if (trimmed === "spotify:liked" || trimmed === "liked" || trimmed === "liked songs") {
+  const likedAliases = new Set([
+    "spotify:liked",
+    "liked",
+    "liked songs",
+    "likes",
+    "my likes",
+    "saved",
+    "saved tracks",
+  ]);
+  if (likedAliases.has(trimmed)) {
     return true;
   }
   if (trimmed.includes("open.spotify.com/collection/tracks")) {
@@ -858,6 +927,21 @@ async function fetchSpotifyPlaylistTracks(
   playlistInput: string,
   settings: AppSettings
 ): Promise<{ playlistName: string; tracks: SpotifyPlaylistTrack[] }> {
+  if (isSpotifyLikedReference(playlistInput)) {
+    try {
+      const ensured = await ensureSpotifyUserAccess(settings);
+      const result = await fetchSpotifyPlaylistTracksByToken(playlistInput, ensured.accessToken);
+      if (ensured.updatedSettings) {
+        await saveAppSettings(ensured.updatedSettings);
+      }
+      return result;
+    } catch (error) {
+      throw new Error(
+        `Liked Songs require a Spotify user login. Run spotifylogin (or set a valid spotifytoken with library access). ${String(error)}`
+      );
+    }
+  }
+
   const errors: string[] = [];
 
   try {
@@ -1291,6 +1375,68 @@ function broadcastQueueState(): void {
   });
 }
 
+function makeQueueEvents(nextTask: QueueTask, mapDelete: (id: string) => void) {
+  return {
+    onProgress: (progress: { requestId: string; percent: number; speed: string | null; eta: string | null; message: string }) => {
+      broadcast("download:progress", progress);
+    },
+    onComplete: (payload: { requestId: string; outputPath: string | null }) => {
+      if (queueRunRemaining !== null) {
+        queueRunRemaining = Math.max(0, queueRunRemaining - 1);
+      }
+      markTaskCompleted(nextTask, payload.outputPath);
+      logRuntime("info", "download completed", { taskId: nextTask.id });
+
+      // Auto-sort: move completed file from .tmp/ into category subfolder
+      try {
+        const sortSettings = loadSettings(settingsFile, VI_DOWNLOADS);
+        const mode = sortSettings.autoSortMode;
+        if (mode && mode !== "none") {
+          autoSortFiles(VI_TEMP, mode, VI_DOWNLOADS);
+        }
+      } catch {
+        // non-fatal
+      }
+
+      broadcast("download:complete", payload);
+      mapDelete(nextTask.id);
+      activeTask = null;
+      broadcastQueueState();
+      processQueue();
+    },
+    onPaused: (requestId: string) => {
+      broadcast("download:paused", { requestId });
+    },
+    onResumed: (requestId: string) => {
+      broadcast("download:resumed", { requestId });
+    },
+    onStopped: (requestId: string) => {
+      if (queueRunRemaining !== null) {
+        queueRunRemaining = Math.max(0, queueRunRemaining - 1);
+      }
+      pushDownloadHistory(nextTask, "stopped", null, "Stopped by user");
+      logRuntime("warn", "download stopped", { taskId: nextTask.id });
+      broadcast("download:stopped", { requestId });
+      mapDelete(nextTask.id);
+      activeTask = null;
+      broadcastQueueState();
+      processQueue();
+    },
+    onError: (requestId: string, message: string) => {
+      if (queueRunRemaining !== null) {
+        queueRunRemaining = Math.max(0, queueRunRemaining - 1);
+      }
+      pushDownloadHistory(nextTask, "error", null, message);
+      logRuntime("error", "download error", { taskId: nextTask.id, message });
+      broadcast("download:error", { requestId, message });
+      mapDelete(nextTask.id);
+      activeTask = null;
+      broadcastQueueState();
+      processQueue();
+    },
+  };
+}
+
 function processQueue(): void {
   if (queueRunRemaining === 0) {
     return;
@@ -1308,68 +1454,41 @@ function processQueue(): void {
   logRuntime("info", "download queued item started", { taskId: nextTask.id });
   pushDownloadHistory(nextTask, "running", null, null);
 
-  const managed = startDownload(
-    {
-      requestId: nextTask.id,
-      url: nextTask.url,
-      outputDir: nextTask.outputDir,
-      mediaType: nextTask.mediaType,
-      format: nextTask.format,
-      quality: nextTask.quality,
-      autotag: runtimeState.autotag.enabled,
-    },
-    {
-      onProgress: (progress) => {
-        broadcast("download:progress", progress);
+  if (nextTask.taskType === "grab") {
+    const currentSettings = loadSettings(settingsFile, VI_DOWNLOADS);
+    void startGrab(
+      {
+        requestId: nextTask.id,
+        url: nextTask.url,
+        outputDir: nextTask.outputDir,
+        concurrency: nextTask.grabConcurrency ?? currentSettings.grabConcurrency ?? 8,
+        filename: nextTask.title !== nextTask.id ? nextTask.title : undefined,
+      } as GrabOptions,
+      makeQueueEvents(nextTask, (id) => managedGrabs.delete(id))
+    ).then((managed) => {
+      managedGrabs.set(nextTask.id, managed);
+    });
+  } else {
+    const currentSettings = loadSettings(settingsFile, VI_DOWNLOADS);
+    const managed = startDownload(
+      {
+        requestId: nextTask.id,
+        url: nextTask.url,
+        outputDir: nextTask.outputDir,
+        mediaType: nextTask.mediaType,
+        format: nextTask.format,
+        quality: nextTask.quality,
+        autotag: runtimeState.autotag.enabled,
+        concurrentFragments: currentSettings.concurrentFragments ?? 16,
+        playlistGroupDir: nextTask.playlistGroupDir,
       },
-      onComplete: (payload) => {
-        if (queueRunRemaining !== null) {
-          queueRunRemaining = Math.max(0, queueRunRemaining - 1);
-        }
-        markTaskCompleted(nextTask, payload.outputPath);
-        logRuntime("info", "download completed", { taskId: nextTask.id });
-        broadcast("download:complete", payload);
-        managedDownloads.delete(nextTask.id);
-        activeTask = null;
-        broadcastQueueState();
-        processQueue();
-      },
-      onPaused: (requestId) => {
-        broadcast("download:paused", { requestId });
-      },
-      onResumed: (requestId) => {
-        broadcast("download:resumed", { requestId });
-      },
-      onStopped: (requestId) => {
-        if (queueRunRemaining !== null) {
-          queueRunRemaining = Math.max(0, queueRunRemaining - 1);
-        }
-        pushDownloadHistory(nextTask, "stopped", null, "Stopped by user");
-        logRuntime("warn", "download stopped", { taskId: nextTask.id });
-        broadcast("download:stopped", { requestId });
-        managedDownloads.delete(nextTask.id);
-        activeTask = null;
-        broadcastQueueState();
-        processQueue();
-      },
-      onError: (requestId, message) => {
-        if (queueRunRemaining !== null) {
-          queueRunRemaining = Math.max(0, queueRunRemaining - 1);
-        }
-        pushDownloadHistory(nextTask, "error", null, message);
-        logRuntime("error", "download error", { taskId: nextTask.id, message });
-        broadcast("download:error", { requestId, message });
-        managedDownloads.delete(nextTask.id);
-        activeTask = null;
-        broadcastQueueState();
-        processQueue();
-      },
-    }
-  );
-  managedDownloads.set(nextTask.id, managed);
+      makeQueueEvents(nextTask, (id) => managedDownloads.delete(id))
+    );
+    managedDownloads.set(nextTask.id, managed);
+  }
 }
 
-function createWindow(): void {
+function createMainWindow(): void {
   const win = new BrowserWindow({
     width: 1200,
     height: 760,
@@ -1382,6 +1501,10 @@ function createWindow(): void {
       webSecurity: !isDev,
     },
   });
+  mainWindow = win;
+  win.on("closed", () => {
+    mainWindow = null;
+  });
 
   if (isDev) {
     win.loadURL("http://localhost:5173");
@@ -1391,8 +1514,140 @@ function createWindow(): void {
   }
 }
 
+function applyPinnedWindowBehavior(
+  win: BrowserWindow,
+  options: { alwaysOnTop: boolean; allWorkspaces: boolean }
+): void {
+  win.setAlwaysOnTop(options.alwaysOnTop, "screen-saver", 1);
+  if (options.alwaysOnTop) {
+    win.setAlwaysOnTop(true, "pop-up-menu", 1);
+  }
+  win.setVisibleOnAllWorkspaces(options.allWorkspaces, { visibleOnFullScreen: true });
+  if (options.alwaysOnTop) {
+    win.moveTop();
+  }
+}
+
+function stopPinnedTopmostEnforcement(): void {
+  if (pinnedTopmostInterval) {
+    clearInterval(pinnedTopmostInterval);
+    pinnedTopmostInterval = null;
+  }
+}
+
+function startPinnedTopmostEnforcement(
+  win: BrowserWindow,
+  options: { alwaysOnTop: boolean; allWorkspaces: boolean }
+): void {
+  stopPinnedTopmostEnforcement();
+  pinnedTopmostInterval = setInterval(() => {
+    if (win.isDestroyed()) {
+      stopPinnedTopmostEnforcement();
+      return;
+    }
+    if (!win.isVisible()) {
+      return;
+    }
+    applyPinnedWindowBehavior(win, options);
+  }, 1200);
+}
+
+function clampPlayerBounds(
+  bounds: { x: number; y: number; width: number; height: number } | null
+): { x: number; y: number; width: number; height: number } {
+  const fallback = { x: 24, y: 84, width: 420, height: 360 };
+  const source = bounds ?? fallback;
+  const display = screen.getDisplayNearestPoint({ x: source.x, y: source.y });
+  const area = display.workArea;
+  const width = Math.max(360, Math.min(source.width, Math.max(360, area.width)));
+  const height = Math.max(280, Math.min(source.height, Math.max(280, area.height)));
+  const maxX = area.x + area.width - width;
+  const maxY = area.y + area.height - height;
+  const x = Math.min(Math.max(source.x, area.x), maxX);
+  const y = Math.min(Math.max(source.y, area.y), maxY);
+  return { x, y, width, height };
+}
+
+function createPinnedPlayerWindow(settings: AppSettings): BrowserWindow {
+  if (pinnedPlayerWindow && !pinnedPlayerWindow.isDestroyed()) {
+    return pinnedPlayerWindow;
+  }
+  const bounds = clampPlayerBounds(settings.playerWindowBounds);
+  const win = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    minWidth: 360,
+    minHeight: 280,
+    backgroundColor: "#050505",
+    autoHideMenuBar: true,
+    skipTaskbar: true,
+    type: "toolbar",
+    alwaysOnTop: true,
+    webPreferences: {
+      preload: join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      webSecurity: !isDev,
+    },
+  });
+  pinnedPlayerWindow = win;
+  applyPinnedWindowBehavior(win, {
+    alwaysOnTop: settings.playerAlwaysOnTop,
+    allWorkspaces: settings.playerAllWorkspaces,
+  });
+  const reassertTop = () =>
+    applyPinnedWindowBehavior(win, {
+      alwaysOnTop: settings.playerAlwaysOnTop,
+      allWorkspaces: settings.playerAllWorkspaces,
+    });
+  win.on("show", reassertTop);
+  win.on("focus", reassertTop);
+  win.on("blur", reassertTop);
+  startPinnedTopmostEnforcement(win, {
+    alwaysOnTop: settings.playerAlwaysOnTop,
+    allWorkspaces: settings.playerAllWorkspaces,
+  });
+  win.on("closed", () => {
+    stopPinnedTopmostEnforcement();
+    pinnedPlayerWindow = null;
+    broadcast("player:pinned", { pinned: false });
+  });
+  const persistBounds = () => {
+    const currentBounds = win.getBounds();
+    void loadAppSettings().then((current) =>
+      saveAppSettings({
+        ...current,
+        playerWindowBounds: {
+          x: currentBounds.x,
+          y: currentBounds.y,
+          width: currentBounds.width,
+          height: currentBounds.height,
+        },
+      })
+    );
+  };
+  win.on("move", persistBounds);
+  win.on("resize", persistBounds);
+
+  if (isDev) {
+    win.loadURL("http://localhost:5173/?pinnedPlayer=1");
+  } else {
+    win.loadFile(resolve(__dirname, "../dist/index.html"), { query: { pinnedPlayer: "1" } });
+  }
+  win.webContents.on("did-finish-load", () => {
+    if (latestPlayerState) {
+      win.webContents.send("player:state", latestPlayerState);
+    }
+    win.webContents.send("player:pinned", { pinned: true });
+  });
+  return win;
+}
+
 async function loadAppSettings(): Promise<AppSettings> {
-  const settings = loadSettings(settingsFile, app.getPath("downloads"));
+  const settings = loadSettings(settingsFile, VI_DOWNLOADS);
   return hydrateSpotifySecrets(settings);
 }
 
@@ -1427,6 +1682,33 @@ function startCompanionApi(settings: AppSettings): void {
     }
     appendCommandHistory(`companion:${trimmed}`);
     logRuntime("info", "companion command received", { source, command: trimmed });
+    // Handle grab <url> directly in main process without renderer round-trip
+    const grabMatch = trimmed.match(/^grab\s+(https?:\/\/\S+)(?:\s+(.+))?$/i);
+    if (grabMatch?.[1]) {
+      const grabUrl = grabMatch[1];
+      const grabFilename = grabMatch[2]?.trim() || undefined;
+      const currentSettings = loadSettings(settingsFile, VI_DOWNLOADS);
+      const requestId = crypto.randomUUID();
+      const title = grabFilename ?? detectFilenameFromUrl(grabUrl);
+      const task: QueueTask = {
+        id: requestId,
+        title,
+        url: grabUrl,
+        outputDir: currentSettings.outputDir,
+        mediaType: "video",
+        format: "mp4",
+        quality: "best",
+        createdAt: Date.now(),
+        videoId: null,
+        taskType: "grab",
+        grabConcurrency: currentSettings.grabConcurrency ?? 8,
+      };
+      queue.push(task);
+      pushDownloadHistory(task, "queued", null, null);
+      persistRuntimeState();
+      broadcastQueueState();
+      processQueue();
+    }
     broadcast("companion:command", { command: trimmed, source });
   };
   companionHttpServer = createServer((req, res) => {
@@ -1434,7 +1716,7 @@ function startCompanionApi(settings: AppSettings): void {
     if (req.method === "GET" && requestUrl.pathname === "/health") {
       res.statusCode = 200;
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ ok: true, service: "my-vi-companion", port }));
+      res.end(JSON.stringify({ ok: true, service: "my-vi-companion", port, aria2cInstalled: checkAria2cExists() }));
       return;
     }
     if (req.method === "POST" && requestUrl.pathname === "/command") {
@@ -1520,12 +1802,18 @@ app.whenReady().then(() => {
   runtimeState = loadRuntimeState(runtimeFile);
   queue = [...runtimeState.queue];
   configureYoutubeEmbedHeaders();
-  createWindow();
-  void loadAppSettings().then((settings) => startCompanionApi(settings));
+  createMainWindow();
+  void loadAppSettings().then((settings) => {
+    startCompanionApi(settings);
+    if (settings.playerPinnedByDefault) {
+      createPinnedPlayerWindow(settings);
+      broadcast("player:pinned", { pinned: true });
+    }
+  });
   processQueue();
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createMainWindow();
     }
   });
 });
@@ -1539,6 +1827,7 @@ app.on("window-all-closed", () => {
 
 ipcMain.handle("env:requirements", () => ({
   ytDlpInstalled: checkYtDlpExists(),
+  aria2cInstalled: checkAria2cExists(),
 }));
 
 ipcMain.handle("settings:load", async () => {
@@ -1548,8 +1837,91 @@ ipcMain.handle("settings:load", async () => {
 ipcMain.handle("settings:save", async (_evt, settings: AppSettings) => {
   const saved = await saveAppSettings(settings);
   startCompanionApi(saved);
+  if (pinnedPlayerWindow && !pinnedPlayerWindow.isDestroyed()) {
+    applyPinnedWindowBehavior(pinnedPlayerWindow, {
+      alwaysOnTop: saved.playerAlwaysOnTop,
+      allWorkspaces: saved.playerAllWorkspaces,
+    });
+  }
   return saved;
 });
+
+ipcMain.handle("player:isPinned", () => {
+  const pinned = Boolean(pinnedPlayerWindow && !pinnedPlayerWindow.isDestroyed());
+  return { pinned };
+});
+
+ipcMain.handle("player:pin", async () => {
+  const settings = await loadAppSettings();
+  const pinSettings = await saveAppSettings({
+    ...settings,
+    playerAlwaysOnTop: true,
+    playerAllWorkspaces: true,
+  });
+  createPinnedPlayerWindow(pinSettings);
+  if (pinnedPlayerWindow && !pinnedPlayerWindow.isDestroyed()) {
+    applyPinnedWindowBehavior(pinnedPlayerWindow, {
+      alwaysOnTop: true,
+      allWorkspaces: true,
+    });
+  }
+  broadcast("player:pinned", { pinned: true });
+  return { pinned: true };
+});
+
+ipcMain.handle("player:unpin", () => {
+  stopPinnedTopmostEnforcement();
+  if (pinnedPlayerWindow && !pinnedPlayerWindow.isDestroyed()) {
+    pinnedPlayerWindow.close();
+    pinnedPlayerWindow = null;
+  }
+  broadcast("player:pinned", { pinned: false });
+  return { pinned: false };
+});
+
+ipcMain.handle(
+  "player:setBounds",
+  async (_evt, bounds: { x: number; y: number; width: number; height: number }) => {
+    const clamped = clampPlayerBounds(bounds);
+    if (pinnedPlayerWindow && !pinnedPlayerWindow.isDestroyed()) {
+      pinnedPlayerWindow.setBounds(clamped);
+    }
+    const current = await loadAppSettings();
+    const next = {
+      ...current,
+      playerWindowBounds: clamped,
+    };
+    await saveAppSettings(next);
+    return { ok: true };
+  }
+);
+
+ipcMain.on(
+  "player:state:update",
+  (_evt, payload: NonNullable<typeof latestPlayerState>) => {
+    latestPlayerState = payload;
+    broadcast("player:state", payload);
+  }
+);
+
+ipcMain.on(
+  "player:control",
+  (evt, payload: {
+    action:
+      | "playPause"
+      | "next"
+      | "previous"
+      | "toggleShuffle"
+      | "toggleRepeat"
+      | "toggleOnline"
+      | "stop"
+      | "downloadCurrentStream"
+      | "playSuggestion";
+    suggestionUrl?: string;
+  }) => {
+    broadcastExcept(evt.sender.id, "player:control", payload);
+  }
+);
 
 ipcMain.handle("system:pickFolder", async () => {
   const result = await dialog.showOpenDialog({
@@ -1580,9 +1952,11 @@ ipcMain.handle("system:listDir", (_evt, targetPath: string) => {
 
 ipcMain.handle("media:list", (_evt, rootPath: string) => {
   try {
-    const currentSettings = loadSettings(settingsFile, app.getPath("downloads"));
-    if (currentSettings.autoSortByType) {
-      autoSortMediaFilesByType(rootPath);
+    const currentSettings = loadSettings(settingsFile, VI_DOWNLOADS);
+    if (currentSettings.autoSortMode && currentSettings.autoSortMode !== "none") {
+      autoSortFiles(rootPath, currentSettings.autoSortMode);
+    } else if (currentSettings.autoSortByType && !currentSettings.autoSortMode) {
+      autoSortFiles(rootPath, "media");
     }
     const files = scanMediaFiles(rootPath).slice(0, 1000);
     return { ok: true, files };
@@ -1672,21 +2046,23 @@ ipcMain.handle(
 );
 
 ipcMain.handle("download:start", (_evt, options: DownloadOptions) => {
-  const currentSettings = loadSettings(settingsFile, app.getPath("downloads"));
-  const outputDir = currentSettings.autoSortByType
-    ? join(options.outputDir, options.mediaType === "audio" ? "audio" : "video")
-    : options.outputDir;
-  mkdirSync(outputDir, { recursive: true });
+  // Always download to .tmp/ — sort-on-complete moves to category
+  mkdirSync(VI_TEMP, { recursive: true });
+  if (options.playlistGroupDir) {
+    mkdirSync(join(VI_TEMP, options.playlistGroupDir), { recursive: true });
+  }
   const task: QueueTask = {
     id: options.requestId,
     title: options.title ?? options.requestId,
     url: options.url,
-    outputDir,
+    outputDir: VI_TEMP,
     mediaType: options.mediaType,
     format: options.format,
     quality: options.quality,
     createdAt: Date.now(),
     videoId: extractVideoId(options.url),
+    taskType: "yt-dlp",
+    playlistGroupDir: options.playlistGroupDir,
   };
   if (isDuplicateTask(task)) {
     const message = "Skipped duplicate download (dedupe active).";
@@ -1703,7 +2079,13 @@ ipcMain.handle("download:start", (_evt, options: DownloadOptions) => {
   return { started: true };
 });
 
-ipcMain.handle("download:cancel", (_evt, requestId: string) => {
+ipcMain.handle("download:cancel", async (_evt, requestId: string) => {
+  const grab = managedGrabs.get(requestId);
+  if (grab && activeTask?.id === requestId) {
+    await grab.stop();
+    managedGrabs.delete(requestId);
+    return { cancelled: true };
+  }
   const managed = managedDownloads.get(requestId);
   if (managed && activeTask?.id === requestId) {
     managed.stop();
@@ -1723,29 +2105,33 @@ ipcMain.handle("download:cancel", (_evt, requestId: string) => {
   return { cancelled: false };
 });
 
-ipcMain.handle("download:pause", (_evt, requestId: string) => {
+ipcMain.handle("download:pause", async (_evt, requestId: string) => {
+  const grab = managedGrabs.get(requestId);
+  if (grab) return { paused: await grab.pause() };
   const managed = managedDownloads.get(requestId);
-  if (!managed) {
-    return { paused: false };
-  }
+  if (!managed) return { paused: false };
   return { paused: managed.pause() };
 });
 
-ipcMain.handle("download:resume", (_evt, requestId: string) => {
+ipcMain.handle("download:resume", async (_evt, requestId: string) => {
+  const grab = managedGrabs.get(requestId);
+  if (grab) return { resumed: await grab.resume() };
   const managed = managedDownloads.get(requestId);
-  if (!managed) {
-    return { resumed: false };
-  }
+  if (!managed) return { resumed: false };
   return { resumed: managed.resume() };
 });
 
-ipcMain.handle("download:stop", (_evt, requestId: string) => {
+ipcMain.handle("download:stop", async (_evt, requestId: string) => {
+  const grab = managedGrabs.get(requestId);
+  if (grab && activeTask?.id === requestId) {
+    const stopped = await grab.stop();
+    if (stopped) managedGrabs.delete(requestId);
+    return { stopped };
+  }
   const managed = managedDownloads.get(requestId);
   if (managed && activeTask?.id === requestId) {
     const stopped = managed.stop();
-    if (stopped) {
-      managedDownloads.delete(requestId);
-    }
+    if (stopped) managedDownloads.delete(requestId);
     return { stopped };
   }
   const queueIndex = queue.findIndex((task) => task.id === requestId);
@@ -1759,6 +2145,87 @@ ipcMain.handle("download:stop", (_evt, requestId: string) => {
     return { stopped: true };
   }
   return { stopped: false };
+});
+
+ipcMain.handle("download:grab", (_evt, options: { url: string; filename?: string; outputDir?: string; requestId?: string }) => {
+  const currentSettings = loadSettings(settingsFile, VI_DOWNLOADS);
+  const requestId = options.requestId ?? crypto.randomUUID();
+  const title = options.filename ?? detectFilenameFromUrl(options.url);
+  const task: QueueTask = {
+    id: requestId,
+    title,
+    url: options.url,
+    outputDir: VI_TEMP, // always land in temp; sort-on-complete moves to category
+    mediaType: "video",
+    format: "mp4",
+    quality: "best",
+    createdAt: Date.now(),
+    videoId: null,
+    taskType: "grab",
+    grabConcurrency: currentSettings.grabConcurrency ?? 8,
+  };
+  queue.push(task);
+  pushDownloadHistory(task, "queued", null, null);
+  persistRuntimeState();
+  broadcastQueueState();
+  processQueue();
+  return { started: true, requestId };
+});
+
+ipcMain.handle("download:refreshUrl", async (_evt, { requestId, newUrl, force }: { requestId: string; newUrl: string; force?: boolean }) => {
+  // Find stored grab metadata to validate new URL
+  const storedGrab = managedGrabs.get(requestId);
+  const storedEtag = storedGrab?.etag ?? null;
+  const storedLength = storedGrab?.contentLength ?? null;
+  const storedFilename = storedGrab?.filename ?? detectFilenameFromUrl(newUrl);
+
+  if (!force) {
+    try {
+      const headRes = await fetch(newUrl, {
+        method: "HEAD",
+        headers: storedEtag ? { "If-Range": storedEtag } : {},
+        signal: AbortSignal.timeout(8000),
+      });
+      const newEtag = headRes.headers.get("etag");
+      const newLength = Number(headRes.headers.get("content-length")) || null;
+      const sameFile =
+        (storedEtag && newEtag && newEtag === storedEtag) ||
+        (storedLength && newLength && newLength === storedLength);
+      if (!sameFile && storedLength) {
+        return { ok: false, message: "File at new URL may differ from original. Force resume?", canForce: true };
+      }
+    } catch {
+      // network probe failed — allow anyway
+    }
+  }
+
+  // Stop existing grab if still alive
+  if (storedGrab) {
+    try { await storedGrab.stop(); } catch { /* ignore */ }
+    managedGrabs.delete(requestId);
+  }
+
+  // Re-queue with new URL but same requestId (aria2c will resume from .aria2 control file)
+  const currentSettings = loadSettings(settingsFile, VI_DOWNLOADS);
+  const task: QueueTask = {
+    id: requestId,
+    title: storedFilename,
+    url: newUrl,
+    outputDir: VI_TEMP,
+    mediaType: "video",
+    format: "mp4",
+    quality: "best",
+    createdAt: Date.now(),
+    videoId: null,
+    taskType: "grab",
+    grabConcurrency: currentSettings.grabConcurrency ?? 8,
+  };
+  queue.unshift(task); // put at front so it starts next
+  broadcast("download:progress", { requestId, percent: 0, speed: null, eta: null, message: "Refreshing URL..." });
+  persistRuntimeState();
+  broadcastQueueState();
+  processQueue();
+  return { ok: true };
 });
 
 ipcMain.handle("runtime:queueGet", () => ({

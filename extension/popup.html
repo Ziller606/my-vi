@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>VI Downloader</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 280px;
+      font-family: monospace;
+      font-size: 12px;
+      background: #050505;
+      color: #4cff88;
+      padding: 12px;
+    }
+    .status { font-size: 11px; margin-bottom: 8px; }
+    .status.ok  { color: #4cff88; }
+    .status.err { color: #ff5555; }
+    .section {
+      border-top: 1px solid #1a1a1a;
+      padding-top: 8px;
+      margin-top: 8px;
+    }
+    .label { font-size: 10px; opacity: 0.6; margin-bottom: 4px; }
+    .stream-title {
+      font-size: 10px;
+      word-break: break-all;
+      opacity: 0.75;
+      margin-bottom: 6px;
+      max-height: 40px;
+      overflow: hidden;
+    }
+    button {
+      display: block;
+      width: 100%;
+      background: #4cff88;
+      color: #050505;
+      border: none;
+      padding: 7px 12px;
+      cursor: pointer;
+      font-family: monospace;
+      font-size: 12px;
+      margin-bottom: 6px;
+      text-align: left;
+    }
+    button:hover { background: #6fffa0; }
+    button:disabled { opacity: 0.35; cursor: default; }
+    .aria2-note { font-size: 10px; opacity: 0.45; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <div id="vi-status" class="status">checking VI...</div>
+
+  <div class="section" id="stream-section" style="display:none">
+    <div class="label">Video detected on this page</div>
+    <div id="stream-title" class="stream-title"></div>
+    <button id="dl-stream">▶ Download with VI</button>
+  </div>
+
+  <div class="section">
+    <button id="dl-page">⬇ Grab this page URL</button>
+    <div class="aria2-note">Uses aria2c · parallel segments · IDM speed</div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

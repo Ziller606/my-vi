@@ -9,6 +9,7 @@ export type CommandName =
   | "spotifylogin"
   | "spotifysearch"
   | "spotifyplaylist"
+  | "spotifyliked"
   | "spotifyfetch"
   | "download"
   | "settings"
@@ -27,7 +28,8 @@ export type CommandName =
   | "stopdown"
   | "redodown"
   | "backgroundfxnext"
-  | "clear";
+  | "clear"
+  | "grab";
 
 export type CommandSpec = {
   name: CommandName;
@@ -48,10 +50,11 @@ export const commandSpecs: CommandSpec[] = [
   { name: "spotifylogin", description: "Authorize Spotify account for profile playlist fetch." },
   { name: "spotifysearch", description: "Search Spotify playlists and pick one to fetch." },
   { name: "spotifyplaylist", description: "Fetch Spotify playlist tracks and queue downloads." },
+  { name: "spotifyliked", description: "Load your Spotify Liked Songs, then queue downloads." },
   { name: "spotifyfetch", description: "Fetch playlists from your Spotify profile." },
   { name: "download", description: "Interactive YouTube download flow." },
   { name: "settings", description: "Change output folder and default options." },
-  { name: "color", description: "Switch terminal color theme." },
+  { name: "color", description: "Switch terminal color theme. Options: green cyan amber white blue rose purple orange" },
   { name: "autotag", description: "Toggle automatic audio metadata tagging." },
   { name: "queue", description: "Inspect and manage pending queue items." },
   { name: "watchmode", description: "Open player for a selected downloaded item." },
@@ -67,6 +70,7 @@ export const commandSpecs: CommandSpec[] = [
   { name: "redodown", description: "Re-download an item by number at chosen quality." },
   { name: "backgroundfxnext", description: "Rotate to the next random background design." },
   { name: "clear", description: "Clear terminal output log." },
+  { name: "grab", description: "Grab any HTTP/HTTPS file at full speed with aria2c." },
 ];
 
 const commandSet = new Set(commandSpecs.map((cmd) => cmd.name));

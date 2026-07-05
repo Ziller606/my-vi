@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import "./App.css";
-import { AdvancedView } from "./components/AdvancedView";
+import { DownloadsView } from "./components/DownloadsView";
+import { HomeView } from "./components/HomeView";
+import { MiniPlayer } from "./components/MiniPlayer";
+import { SettingsView } from "./components/SettingsView";
 import { TerminalView } from "./components/TerminalView";
 import { commandSpecs, parseCommand } from "./core/commands";
 import { createPrompt, withPromptData, type PromptContext } from "./core/promptFlow";
@@ -47,6 +50,9 @@ type DownloadItem = {
     | "cancelled"
     | "stopped";
   outputPath: string | null;
+  speed: string | null;
+  eta: string | null;
+  taskType: "yt-dlp" | "grab";
 };
 
 type PlaylistPickerState = {
@@ -82,11 +88,29 @@ type PodcastSuggestion = {
   topic: string;
 };
 
+type PlayerControlEvent = {
+  action:
+    | "playPause"
+    | "next"
+    | "previous"
+    | "toggleShuffle"
+    | "toggleRepeat"
+    | "toggleOnline"
+    | "stop"
+    | "downloadCurrentStream"
+    | "playSuggestion";
+  suggestionUrl?: string;
+};
+
 const themeColors: Record<AppSettings["theme"], string> = {
-  green: "#4cff88",
-  cyan: "#57f2ff",
-  amber: "#ffd166",
-  white: "#f2f2f2",
+  green:  "#4cff88",
+  cyan:   "#57f2ff",
+  amber:  "#ffd166",
+  white:  "#f2f2f2",
+  blue:   "#6699ff",
+  rose:   "#ff6b9d",
+  purple: "#b47fff",
+  orange: "#ff9f43",
 };
 
 const qualityOptions: Quality[] = ["best", "1080p", "720p", "audio-best"];
@@ -208,7 +232,7 @@ function toYouTubeEmbedUrl(input: string): string | null {
 
 function App() {
   const api = (window as Window & { ytCliApi?: Window["ytCliApi"] }).ytCliApi;
-  const [mode, setMode] = useState<"simple" | "advanced">("simple");
+  const [activeTab, setActiveTab] = useState<"terminal" | "downloads" | "home" | "media" | "settings">("terminal");
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [toasts, setToasts] = useState<ToastLine[]>([]);
   const [input, setInput] = useState("");
@@ -223,24 +247,16 @@ function App() {
     null
   );
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
-  const [folderEntries, setFolderEntries] = useState<
+  const [_folderEntries, setFolderEntries] = useState<
     Array<{ name: string; isDirectory: boolean }>
   >([]);
   const [nowPlayingPath, setNowPlayingPath] = useState<string | null>(null);
-  const [mediaBrowserOpen, setMediaBrowserOpen] = useState(false);
   const [mediaLibrary, setMediaLibrary] = useState<MediaFileEntry[]>([]);
   const [mediaBrowserViewMode, setMediaBrowserViewMode] = useState<"masonry" | "folders">(
     "masonry"
   );
   const [mediaBrowserSection, setMediaBrowserSection] = useState<"library" | "podcasts">("library");
   const [selectedMediaFolder, setSelectedMediaFolder] = useState<string | null>(null);
-  const [mediaBrowserRect, setMediaBrowserRect] = useState({
-    x: 16,
-    y: 64,
-    width: 980,
-    height: 560,
-  });
-  const [mediaBrowserDragging, setMediaBrowserDragging] = useState(false);
   const [mediaQueue, setMediaQueue] = useState<MediaFileEntry[]>([]);
   const [mediaQueueIndex, setMediaQueueIndex] = useState<number | null>(null);
   const [mediaShuffle, setMediaShuffle] = useState(false);
@@ -255,6 +271,8 @@ function App() {
   const [streamSuggestionsLoading, setStreamSuggestionsLoading] = useState(false);
   const [podcastSuggestions, setPodcastSuggestions] = useState<PodcastSuggestion[]>([]);
   const [podcastSuggestionsLoading, setPodcastSuggestionsLoading] = useState(false);
+  const [playerPinned, setPlayerPinned] = useState(false);
+  const [pinnedPlayerState, setPinnedPlayerState] = useState<PlayerStateSnapshot | null>(null);
   const [lyricsText, setLyricsText] = useState<string | null>(null);
   const [lyricsSyncedLines, setLyricsSyncedLines] = useState<SyncedLyricLine[]>([]);
   const [lyricsPlaybackSeconds, setLyricsPlaybackSeconds] = useState(0);
@@ -280,7 +298,6 @@ function App() {
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const videoPlayerRef = useRef<HTMLVideoElement | null>(null);
   const youtubeDirectPlayerRef = useRef<HTMLVideoElement | null>(null);
-  const mediaBrowserDragOffsetRef = useRef({ x: 0, y: 0 });
   const shuffleStepRef = useRef(0);
   const lyricsTextContainerRef = useRef<HTMLDivElement | null>(null);
   const youtubePlaybackBaseRef = useRef(0);
@@ -289,6 +306,10 @@ function App() {
   const lyricsLastPlaybackSecRef = useRef(-1);
   const lyricsCacheRef = useRef<LyricsCacheMap>(loadLyricsCache());
   const historyDraftRef = useRef("");
+  const isPinnedPlayerMode = useMemo(
+    () => new URLSearchParams(window.location.search).get("pinnedPlayer") === "1",
+    []
+  );
 
   const theme = settings?.theme ?? "green";
   const accentColor = themeColors[theme];
@@ -376,27 +397,6 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!mediaBrowserDragging) {
-      return;
-    }
-    const onMouseMove = (event: MouseEvent) => {
-      const nextX = Math.max(8, event.clientX - mediaBrowserDragOffsetRef.current.x);
-      const nextY = Math.max(8, event.clientY - mediaBrowserDragOffsetRef.current.y);
-      setMediaBrowserRect((current) => ({ ...current, x: nextX, y: nextY }));
-    };
-    const onMouseUp = () => setMediaBrowserDragging(false);
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
-    return () => {
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-    };
-  }, [mediaBrowserDragging]);
-
-  useEffect(() => {
-    if (!api) {
-      return;
-    }
     if (bootedRef.current) {
       return;
     }
@@ -472,7 +472,7 @@ function App() {
       setDownloads((current) =>
         current.map((download) =>
           download.requestId === event.requestId
-            ? { ...download, percent: event.percent, status: "running" }
+            ? { ...download, percent: event.percent, status: "running", speed: event.speed ?? null, eta: event.eta ?? null }
             : download
         )
       );
@@ -595,7 +595,7 @@ function App() {
     if (prompt.step === "quality") return "best | 1080p | 720p | audio-best";
     if (prompt.step === "redoQuality") return "best | 1080p | 720p | audio-best";
     if (prompt.step === "settingsKey")
-      return "folder | format | quality | media | autosort | companionapi | companionapiport | podcastsource | podcasttopics | youtubeid | backgroundfx | lyricsbg | backgroundfxlevel | backgroundfxmood | spotifyid | spotifysecret | spotifytoken | show";
+      return "folder | format | quality | media | autosort | companionapi | companionapiport | podcastsource | podcasttopics | youtubeid | playerpin | playerontop | playerallworkspaces | playerresetpos | backgroundfx | lyricsbg | backgroundfxlevel | backgroundfxmood | spotifyid | spotifysecret | spotifytoken | show";
     if (prompt.step === "settingsValue") return "type value or `pick` for folder dialog";
     if (prompt.step === "controlItem") return "item number from `list`";
     if (prompt.step === "queueAction") return "show | move | remove | clear | run";
@@ -631,6 +631,10 @@ function App() {
           "podcastsource",
           "podcasttopics",
           "youtubeid",
+          "playerpin",
+          "playerontop",
+          "playerallworkspaces",
+          "playerresetpos",
           "backgroundfx",
           "lyricsbg",
           "backgroundfxlevel",
@@ -653,6 +657,10 @@ function App() {
         companionapi: ["on", "off"],
         podcastsource: ["youtube", "spotify", "both"],
         podcasttopics: ["show", "clear"],
+        playerpin: ["on", "off"],
+        playerontop: ["on", "off"],
+        playerallworkspaces: ["on", "off"],
+        playerresetpos: ["yes"],
         backgroundfx: ["on", "off"],
         lyricsbg: ["on", "off"],
         backgroundfxlevel: ["low", "medium", "high"],
@@ -697,7 +705,6 @@ function App() {
   }, [playlistPicker.open, prompt]);
 
   useEffect(() => {
-    setPromptMenuIndex(0);
   }, [promptMenuSpec?.id]);
 
   async function updateSettings(next: AppSettings) {
@@ -826,7 +833,8 @@ function App() {
     url: string,
     mediaType: MediaType,
     format: DownloadFormat,
-    quality: Quality
+    quality: Quality,
+    playlistGroupDir?: string
   ) {
     if (!settings) {
       return;
@@ -848,6 +856,9 @@ function App() {
         percent: 0,
         status: "queued",
         outputPath: null,
+        speed: null,
+        eta: null,
+        taskType: "yt-dlp" as const,
       },
     ]);
     const result = await api.startDownload({
@@ -858,6 +869,7 @@ function App() {
       mediaType,
       format,
       quality,
+      playlistGroupDir,
     });
     if (result.started) {
       pushLog(`queued download: ${title}`, "system");
@@ -873,16 +885,58 @@ function App() {
     pushLog("download skipped by queue/dedupe policy.", "error");
   }
 
+  async function startGrab(url: string, filename?: string) {
+    if (!settings || !api) {
+      pushLog("bridge unavailable.", "error");
+      return;
+    }
+    if (typeof api.startGrab !== "function") {
+      pushLog("grab not available — update app.", "error");
+      return;
+    }
+    const derivedTitle = filename ?? url.split("/").pop()?.split("?")[0] ?? "grab";
+    const tempId = crypto.randomUUID();
+    setDownloads((current) => [
+      ...current,
+      {
+        requestId: tempId,
+        title: derivedTitle,
+        url,
+        mediaType: "video" as const,
+        format: "mp4" as const,
+        quality: "best" as const,
+        percent: 0,
+        status: "queued" as const,
+        outputPath: null,
+        speed: null,
+        eta: null,
+        taskType: "grab" as const,
+      },
+    ]);
+    const result = await api.startGrab({ url, filename });
+    // Replace temp UI item with the real requestId from main process
+    setDownloads((current) =>
+      current.map((dl) =>
+        dl.requestId === tempId ? { ...dl, requestId: result.requestId } : dl
+      )
+    );
+    pushLog(`grab queued: ${derivedTitle}`, "system");
+  }
+
   async function queuePlaylistDownloads(
     items: PlaylistEntry[],
     mediaType: MediaType,
     format: DownloadFormat,
-    quality: Quality
+    quality: Quality,
+    playlistTitle?: string
   ) {
+    const safeGroupDir = playlistTitle
+      ? playlistTitle.replace(/[<>:"/\\|?*]/g, "_").slice(0, 60)
+      : undefined;
     for (const item of items) {
-      await startDownload(item.title, item.url, mediaType, format, quality);
+      await startDownload(item.title, item.url, mediaType, format, quality, safeGroupDir);
     }
-    pushLog(`queued ${items.length} playlist item(s).`, "system");
+    pushLog(`queued ${items.length} playlist item(s)${safeGroupDir ? ` → "${safeGroupDir}/"` : ""}.`, "system");
   }
 
   function resolveFormatForMedia(
@@ -1785,8 +1839,8 @@ function App() {
   }
 
   function cancelCurrentSequence(source: "command" | "escape"): void {
-    if (mediaBrowserOpen) {
-      setMediaBrowserOpen(false);
+    if (activeTab === "media") {
+      setActiveTab("terminal");
     }
     if (playlistPicker.open) {
       setPlaylistPicker((current) => ({
@@ -1889,12 +1943,12 @@ function App() {
       setMediaQueue(files);
       setSelectedMediaFolder(null);
       setMediaBrowserSection("library");
-      setMediaBrowserOpen(true);
+      setActiveTab("media");
       pushLog(`media browser opened (${files.length} file(s)). click a tile to play.`, "system");
       return true;
     }
     setMediaBrowserSection("podcasts");
-    setMediaBrowserOpen(true);
+    setActiveTab("media");
     if (podcastSuggestions.length === 0) {
       await refreshPodcastSuggestions();
     }
@@ -1943,7 +1997,7 @@ function App() {
         return;
       }
       if (mediaArg === "close") {
-        setMediaBrowserOpen(false);
+        setActiveTab("terminal");
         pushLog("media browser closed.", "system");
         return;
       }
@@ -2157,9 +2211,36 @@ function App() {
       return;
     }
 
+    if (command === "spotifyliked") {
+      if (!api) {
+        pushLog("spotify integration unavailable.", "error");
+        return;
+      }
+      try {
+        const playlist = await api.spotifyPlaylistTracks("spotify:liked");
+        if (playlist.tracks.length === 0) {
+          pushLog("spotify liked songs contains no tracks.", "error");
+          return;
+        }
+        setSpotifyTracksBuffer(playlist.tracks.slice(0, 600));
+        setSpotifyPlaylistLabel(playlist.playlistName);
+        setPrompt(createPrompt("spotifyplaylist", "spotifyMode"));
+        pushLog(
+          `spotify playlist loaded: ${playlist.playlistName} (${playlist.tracks.length} track(s)). mode? (select|count|random)`,
+          "system"
+        );
+      } catch (error) {
+        pushLog(`spotify playlist load failed: ${String(error)}`, "error");
+      }
+      return;
+    }
+
     if (command === "spotifyplaylist") {
       setPrompt(createPrompt("spotifyplaylist", "url"));
-      pushLog("paste spotify playlist url:", "system");
+      pushLog(
+        "paste Spotify playlist URL, or Liked Songs: type liked, spotify:liked, or open.spotify.com/collection/tracks URL:",
+        "system"
+      );
       return;
     }
 
@@ -2219,10 +2300,16 @@ function App() {
       return;
     }
 
+    if (command === "grab") {
+      setPrompt(createPrompt("grab", "url"));
+      pushLog("paste HTTP(S) URL to grab:", "system");
+      return;
+    }
+
     if (command === "settings") {
       setPrompt(createPrompt("settings", "settingsKey"));
       pushLog(
-        "settings key? (folder|format|quality|media|autosort|companionapi|companionapiport|podcastsource|podcasttopics|youtubeid|backgroundfx|lyricsbg|backgroundfxlevel|backgroundfxmood|spotifyid|spotifysecret|spotifytoken|show)",
+        "settings key? (folder|format|quality|media|autosort|companionapi|companionapiport|podcastsource|podcasttopics|youtubeid|playerpin|playerontop|playerallworkspaces|playerresetpos|backgroundfx|lyricsbg|backgroundfxlevel|backgroundfxmood|spotifyid|spotifysecret|spotifytoken|show)",
         "system"
       );
       return;
@@ -2230,12 +2317,12 @@ function App() {
 
     if (command === "color") {
       setPrompt(createPrompt("color", "colorValue"));
-      pushLog("theme? (green|cyan|amber|white)", "system");
+      pushLog("theme? (green|cyan|amber|white|blue|rose|purple|orange)", "system");
     }
   }
 
   useEffect(() => {
-    if (!api || typeof api.onCompanionCommand !== "function") {
+    if (!api) {
       return;
     }
     return api.onCompanionCommand((event) => {
@@ -2244,6 +2331,12 @@ function App() {
         return;
       }
       pushLog(`companion (${event.source}) > ${command}`, "system");
+      // Direct grab from browser extension or API
+      const grabMatch = command.match(/^grab\s+(https?:\/\/\S+)(?:\s+(.+))?$/i);
+      if (grabMatch?.[1]) {
+        void startGrab(grabMatch[1], grabMatch[2]?.trim());
+        return;
+      }
       void handleSubmit(command);
     });
   }, [api, handleSubmit, pushLog]);
@@ -2271,6 +2364,16 @@ function App() {
       try {
         if (!api) {
           pushLog("bridge unavailable.", "error");
+          return;
+        }
+        if (ctx.command === "grab") {
+          const rawUrl = value.trim();
+          if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) {
+            pushLog("must be an HTTP(S) URL.", "error");
+            return;
+          }
+          await startGrab(rawUrl);
+          setPrompt(null);
           return;
         }
         if (ctx.command === "spotifyplaylist") {
@@ -2623,7 +2726,7 @@ function App() {
         try {
           const parsed = JSON.parse(ctx.data.playlistEntries) as PlaylistEntry[];
           if (Array.isArray(parsed) && parsed.length > 0) {
-            await queuePlaylistDownloads(parsed, mediaType, format, quality);
+            await queuePlaylistDownloads(parsed, mediaType, format, quality, ctx.data.title);
             setPrompt(null);
             return;
           }
@@ -2876,6 +2979,8 @@ function App() {
             spotifyClientSecret: settings.spotifyClientSecret ? "***" : "",
             spotifyAccessToken: settings.spotifyAccessToken ? "***" : "",
             spotifyRefreshToken: settings.spotifyRefreshToken ? "***" : "",
+            youtubeAccessToken: settings.youtubeAccessToken ? "***" : "",
+            youtubeRefreshToken: settings.youtubeRefreshToken ? "***" : "",
           }),
           "system"
         );
@@ -2894,6 +2999,10 @@ function App() {
           "podcastsource",
           "podcasttopics",
           "youtubeid",
+          "playerpin",
+          "playerontop",
+          "playerallworkspaces",
+          "playerresetpos",
           "backgroundfx",
           "lyricsbg",
           "backgroundfxlevel",
@@ -3071,6 +3180,62 @@ function App() {
         setPrompt(null);
         return;
       }
+      if (key === "playerpin") {
+        if (normalized !== "on" && normalized !== "off") {
+          pushLog("playerpin must be on or off.", "error");
+          return;
+        }
+        await updateSettings({
+          ...settings,
+          playerPinnedByDefault: normalized === "on",
+        });
+        pushLog(`player pin-by-default ${normalized === "on" ? "enabled" : "disabled"}.`, "system");
+        setPrompt(null);
+        return;
+      }
+      if (key === "playerontop") {
+        if (normalized !== "on" && normalized !== "off") {
+          pushLog("playerontop must be on or off.", "error");
+          return;
+        }
+        await updateSettings({
+          ...settings,
+          playerAlwaysOnTop: normalized === "on",
+        });
+        pushLog(`player always-on-top ${normalized === "on" ? "enabled" : "disabled"}.`, "system");
+        setPrompt(null);
+        return;
+      }
+      if (key === "playerallworkspaces") {
+        if (normalized !== "on" && normalized !== "off") {
+          pushLog("playerallworkspaces must be on or off.", "error");
+          return;
+        }
+        await updateSettings({
+          ...settings,
+          playerAllWorkspaces: normalized === "on",
+        });
+        pushLog(
+          `player all-workspaces ${normalized === "on" ? "enabled" : "disabled"}.`,
+          "system"
+        );
+        setPrompt(null);
+        return;
+      }
+      if (key === "playerresetpos") {
+        if (normalized !== "yes") {
+          pushLog("playerresetpos requires `yes`.", "error");
+          return;
+        }
+        await updateSettings({
+          ...settings,
+          playerWindowBounds: null,
+        });
+        await api?.setPlayerWindowBounds({ x: 24, y: 84, width: 420, height: 360 });
+        pushLog("player window position reset.", "system");
+        setPrompt(null);
+        return;
+      }
       if (key === "backgroundfx") {
         if (normalized !== "on" && normalized !== "off") {
           pushLog("backgroundfx must be on or off.", "error");
@@ -3162,8 +3327,8 @@ function App() {
     }
 
     if (ctx.step === "colorValue") {
-      if (!["green", "cyan", "amber", "white"].includes(normalized)) {
-        pushLog("unknown color. use green|cyan|amber|white.", "error");
+      if (!["green", "cyan", "amber", "white", "blue", "rose", "purple", "orange"].includes(normalized)) {
+        pushLog("unknown color. use green|cyan|amber|white|blue|rose|purple|orange.", "error");
         return;
       }
       await updateSettings({ ...settings, theme: normalized as AppSettings["theme"] });
@@ -3266,6 +3431,29 @@ function App() {
       )
     );
     pushLog(`stopped: ${requestId}`, "system");
+  }
+
+  async function onPauseDownload(requestId: string) {
+    if (!api || typeof api.pauseDownload !== "function") return;
+    await api.pauseDownload(requestId);
+  }
+
+  async function onResumeDownload(requestId: string) {
+    if (!api || typeof api.resumeDownload !== "function") return;
+    await api.resumeDownload(requestId);
+  }
+
+  async function onRefreshUrl(requestId: string, newUrl: string, force?: boolean): Promise<{ ok: boolean; message?: string; canForce?: boolean }> {
+    if (!api || typeof api.refreshUrl !== "function") return { ok: false, message: "Not available" };
+    const result = await api.refreshUrl(requestId, newUrl, force);
+    if (result.ok) {
+      setDownloads((current) =>
+        current.map((dl) =>
+          dl.requestId === requestId ? { ...dl, status: "queued", percent: dl.percent } : dl
+        )
+      );
+    }
+    return result;
   }
 
   const currentMediaLabel =
@@ -3695,7 +3883,7 @@ function App() {
   }, [songMotionSeed]);
 
   useEffect(() => {
-    if (!lyricsBackgroundActive || lyricsActiveLineIndex < 0) {
+    if (!lyricsBackgroundActive) {
       return;
     }
     const container = lyricsTextContainerRef.current;
@@ -3713,7 +3901,7 @@ function App() {
   }, [lyricsActiveLineIndex, lyricsBackgroundActive]);
 
   useEffect(() => {
-    if (!lyricsBackgroundActive || lyricsSyncedLines.length > 0 || !lyricsText) {
+    if (!lyricsBackgroundActive) {
       return;
     }
     const container = lyricsTextContainerRef.current;
@@ -3755,11 +3943,10 @@ function App() {
   ]);
 
   useEffect(() => {
-    setLyricsVisible(lyricsBackgroundActive);
   }, [lyricsBackgroundActive]);
 
   useEffect(() => {
-    if (!api || !onlineStreamingEnabled || !suggestionsSeed || !navigator.onLine) {
+    if (!api || !onlineStreamingEnabled) {
       return;
     }
     let cancelled = false;
@@ -3847,6 +4034,145 @@ function App() {
     await startDownload(youtubeNowPlaying.title, youtubeNowPlaying.url, "audio", "mp3", "audio-best");
   }
 
+  const playerStatePayload = useMemo<PlayerStateSnapshot>(
+    () => ({
+      visible: Boolean(nowPlayingPath || youtubeNowPlaying),
+      label: currentMediaLabel ?? null,
+      source: nowPlayingSource,
+      isPlaying: mediaIsPlaying,
+      isAudio: nowPlayingIsAudio,
+      artworkUrl,
+      onlineStreamingEnabled,
+      mediaShuffle,
+      repeatMode,
+      canDownloadStream: nowPlayingSource === "youtube",
+      streamSuggestions: streamSuggestions.map((item) => ({
+        id: item.id,
+        title: item.title,
+        uploader: item.uploader,
+        url: item.url,
+      })),
+      streamSuggestionsLoading,
+    }),
+    [
+      nowPlayingPath,
+      youtubeNowPlaying,
+      currentMediaLabel,
+      nowPlayingSource,
+      mediaIsPlaying,
+      nowPlayingIsAudio,
+      artworkUrl,
+      onlineStreamingEnabled,
+      mediaShuffle,
+      repeatMode,
+      streamSuggestions,
+      streamSuggestionsLoading,
+    ]
+  );
+
+  const togglePlayerPin = useCallback(async () => {
+    if (!api) {
+      return;
+    }
+    try {
+      if (playerPinned) {
+        await api.unpinPlayerWindow();
+        setPlayerPinned(false);
+        pushLog("player unpinned.", "system");
+      } else {
+        await api.pinPlayerWindow();
+        setPlayerPinned(true);
+        pushLog("player pinned (always on top).", "system");
+      }
+    } catch (error) {
+      pushLog(`player pin toggle failed: ${String(error)}`, "error");
+    }
+  }, [api, playerPinned, pushLog]);
+
+  useEffect(() => {
+    if (!api) {
+      return;
+    }
+    void api.isPlayerPinned().then((state) => setPlayerPinned(state.pinned));
+    if (typeof api.onPlayerPinned !== "function") {
+      return;
+    }
+    return api.onPlayerPinned((event) => setPlayerPinned(event.pinned));
+  }, [api]);
+
+  useEffect(() => {
+    if (!api || !isPinnedPlayerMode) {
+      return;
+    }
+    api.sendPlayerState(playerStatePayload);
+  }, [api, isPinnedPlayerMode, playerStatePayload]);
+
+  useEffect(() => {
+    if (!api || !isPinnedPlayerMode) {
+      return;
+    }
+    return api.onPlayerState((event) => setPinnedPlayerState(event));
+  }, [api, isPinnedPlayerMode]);
+
+  useEffect(() => {
+    if (!api || !isPinnedPlayerMode) {
+      return;
+    }
+    return api.onPlayerControl((event: PlayerControlEvent) => {
+      if (event.action === "playPause") {
+        toggleMediaPlayPause();
+        return;
+      }
+      if (event.action === "next") {
+        playNextMedia();
+        return;
+      }
+      if (event.action === "previous") {
+        playPreviousMedia();
+        return;
+      }
+      if (event.action === "toggleShuffle") {
+        toggleMediaShuffle();
+        return;
+      }
+      if (event.action === "toggleRepeat") {
+        toggleRepeatMode();
+        return;
+      }
+      if (event.action === "toggleOnline") {
+        toggleOnlineStreaming();
+        return;
+      }
+      if (event.action === "stop") {
+        stopMediaPlayback();
+        return;
+      }
+      if (event.action === "downloadCurrentStream") {
+        void downloadCurrentStream();
+        return;
+      }
+      if (event.action === "playSuggestion" && event.suggestionUrl) {
+        const suggestion = streamSuggestions.find((item) => item.url === event.suggestionUrl);
+        if (suggestion) {
+          playYoutubeResult(suggestion);
+        }
+      }
+    });
+  }, [
+    api,
+    isPinnedPlayerMode,
+    streamSuggestions,
+    toggleMediaPlayPause,
+    playNextMedia,
+    playPreviousMedia,
+    toggleMediaShuffle,
+    toggleRepeatMode,
+    toggleOnlineStreaming,
+    stopMediaPlayback,
+    downloadCurrentStream,
+    playYoutubeResult,
+  ]);
+
   if (!api) {
     return (
       <main className="app-shell">
@@ -3876,6 +4202,58 @@ function App() {
             </p>
           </div>
         </section>
+      </main>
+    );
+  }
+
+  if (isPinnedPlayerMode) {
+    const snapshot = pinnedPlayerState;
+    const visible = snapshot?.visible ?? false;
+    return (
+      <main className="app-shell" style={{ "--accent": accentColor } as CSSProperties}>
+        <MiniPlayer
+          visible={visible}
+          layoutMode="pinned"
+          artworkUrl={snapshot?.artworkUrl ?? null}
+          currentMediaLabel={snapshot?.label ?? null}
+          mediaIsPlaying={snapshot?.isPlaying ?? false}
+          mediaShuffle={snapshot?.mediaShuffle ?? false}
+          repeatMode={snapshot?.repeatMode ?? "all"}
+          onlineStreamingEnabled={snapshot?.onlineStreamingEnabled ?? true}
+          nowPlayingSource={snapshot?.source ?? null}
+          youtubeNowPlaying={null}
+          youtubeEmbedUrl={null}
+          youtubeDirectUrl={null}
+          youtubePlaybackMode="embed"
+          nowPlayingIsAudio={snapshot?.isAudio ?? true}
+          nowPlayingPath={null}
+          audioRef={audioPlayerRef}
+          videoRef={videoPlayerRef}
+          youtubeDirectRef={youtubeDirectPlayerRef}
+          toFileUrl={toFileUrl}
+          handleMediaEnded={handleMediaEnded}
+          ensureAudibleMedia={ensureAudibleMedia}
+          onStop={() => api.sendPlayerControl({ action: "stop" })}
+          onToggleShuffle={() => api.sendPlayerControl({ action: "toggleShuffle" })}
+          onPrevious={() => api.sendPlayerControl({ action: "previous" })}
+          onTogglePlayPause={() => api.sendPlayerControl({ action: "playPause" })}
+          onNext={() => api.sendPlayerControl({ action: "next" })}
+          onToggleRepeat={() => api.sendPlayerControl({ action: "toggleRepeat" })}
+          onToggleOnline={() => api.sendPlayerControl({ action: "toggleOnline" })}
+          onDownloadCurrentStream={() => api.sendPlayerControl({ action: "downloadCurrentStream" })}
+          onPlaySuggestion={(item) =>
+            api.sendPlayerControl({ action: "playSuggestion", suggestionUrl: item.url })
+          }
+          onYoutubeDirectError={() => void 0}
+          onAudioError={() => void 0}
+          onVideoError={() => void 0}
+          streamSuggestions={snapshot?.streamSuggestions ?? []}
+          streamSuggestionsLoading={snapshot?.streamSuggestionsLoading ?? false}
+          showSuggestions={true}
+          showMediaElements={false}
+          isPinned={true}
+          onPinToggle={() => void togglePlayerPin()}
+        />
       </main>
     );
   }
@@ -3931,10 +4309,30 @@ function App() {
         </div>
       )}
       <header className="topbar">
-        <p>yt-cli desktop</p>
-        <button onClick={() => setMode(mode === "simple" ? "advanced" : "simple")}>
-          {mode === "simple" ? "switch: advanced" : "switch: simple"}
-        </button>
+        <p>VI</p>
+        <nav style={{ display: "flex", gap: 0 }}>
+          {(["terminal", "downloads", "home", "media", "settings"] as const).map((tab) => (
+            <button
+              key={tab}
+              onClick={() => setActiveTab(tab)}
+              style={{
+                background: activeTab === tab ? `${accentColor}18` : "transparent",
+                color: activeTab === tab ? accentColor : `${accentColor}50`,
+                border: "none",
+                borderLeft: `1px solid ${accentColor}18`,
+                padding: "0 14px",
+                fontFamily: "monospace",
+                fontSize: 10,
+                cursor: "pointer",
+                textTransform: "uppercase",
+                letterSpacing: 1,
+                height: "100%",
+              }}
+            >
+              {tab}
+            </button>
+          ))}
+        </nav>
       </header>
 
       {showWelcomePanel && (
@@ -3974,7 +4372,7 @@ function App() {
         </>
       )}
 
-      <section className={mode === "simple" ? "content simple" : "content advanced-mode"}>
+      <section className="content simple" style={{ display: activeTab === "terminal" ? undefined : "none" }}>
         <TerminalView
           logs={logs}
           input={input}
@@ -3994,57 +4392,57 @@ function App() {
           onPromptMenuKey={handlePromptMenuKey}
           onHistoryNav={navigateCommandHistory}
           historyNavEnabled={
-            !playlistPicker.open && !promptMenuSpec && !prompt && !mediaBrowserOpen
+            !playlistPicker.open && !promptMenuSpec && !prompt
           }
           onCancelSequence={() => cancelCurrentSequence("escape")}
-          hasActiveSequence={Boolean(prompt) || playlistPicker.open || mediaBrowserOpen}
+          hasActiveSequence={Boolean(prompt) || playlistPicker.open}
         />
-        {mode === "advanced" && (
-          <AdvancedView
-            settings={settings}
+      </section>
+
+      {activeTab === "downloads" && (
+        <section className="content simple">
+          <DownloadsView
             downloads={downloads}
-            folderEntries={folderEntries}
+            accentColor={accentColor}
+            onPause={onPauseDownload}
+            onResume={onResumeDownload}
+            onStop={onCancelDownload}
+            onOpenFile={(path) => { if (api) void api.openPath(path); }}
+            onRefreshUrl={onRefreshUrl}
+          />
+        </section>
+      )}
+
+      {activeTab === "home" && (
+        <section className="content simple">
+          <HomeView
+            downloads={downloads}
+            accentColor={accentColor}
+            viDownloadsPath="~/VI-Downloads"
+            onOpenFolder={() => { if (api) void api.openPath(settings?.outputDir ?? ""); }}
+            onStartDownload={() => { setActiveTab("terminal"); void handleSubmit("download"); }}
+            onStartGrab={() => { setActiveTab("terminal"); void handleSubmit("grab"); }}
+            onOpenFile={(path) => { if (api) void api.openPath(path); }}
+          />
+        </section>
+      )}
+
+      {activeTab === "settings" && settings && (
+        <section className="content simple">
+          <SettingsView
+            settings={settings as Parameters<typeof SettingsView>[0]["settings"]}
+            accentColor={accentColor}
             onUpdateSettings={onUpdateSettings}
             onPickFolder={onPickFolder}
-            onCancelDownload={onCancelDownload}
-            onOpenOutput={() => {
-              if (api) {
-                void api.openPath(settings.outputDir);
-              }
-            }}
+            onYoutubeLogin={() => { void handleSubmit("youtubelogin"); setActiveTab("terminal"); }}
+            onSpotifyLogin={() => { void handleSubmit("spotifylogin"); setActiveTab("terminal"); }}
           />
-        )}
-      </section>
-      {mediaBrowserOpen && (
-        <section
-          className="media-browser-overlay"
-          style={{
-            left: `${mediaBrowserRect.x}px`,
-            top: `${mediaBrowserRect.y}px`,
-            width: `${mediaBrowserRect.width}px`,
-            height: `${mediaBrowserRect.height}px`,
-          }}
-          onMouseUp={(event) => {
-            const element = event.currentTarget;
-            const nextWidth = Math.max(520, Math.round(element.offsetWidth));
-            const nextHeight = Math.max(320, Math.round(element.offsetHeight));
-            setMediaBrowserRect((current) => ({
-              ...current,
-              width: nextWidth,
-              height: nextHeight,
-            }));
-          }}
-        >
-          <div
-            className="media-browser-header"
-            onMouseDown={(event) => {
-              mediaBrowserDragOffsetRef.current = {
-                x: event.clientX - mediaBrowserRect.x,
-                y: event.clientY - mediaBrowserRect.y,
-              };
-              setMediaBrowserDragging(true);
-            }}
-          >
+        </section>
+      )}
+
+      {activeTab === "media" && (
+        <section className="content simple" style={{ display: "flex", flexDirection: "column" }}>
+          <div className="media-browser-header" style={{ flexShrink: 0 }}>
             <p>
               {mediaBrowserSection === "podcasts"
                 ? `media podcasts (${podcastSuggestions.length})`
@@ -4052,28 +4450,24 @@ function App() {
             </p>
             <div className="media-browser-actions">
               <button
-                onMouseDown={(event) => event.stopPropagation()}
                 onClick={() => setMediaBrowserViewMode("masonry")}
                 className={mediaBrowserSection === "library" && mediaBrowserViewMode === "masonry" ? "is-active" : ""}
               >
                 tiles
               </button>
               <button
-                onMouseDown={(event) => event.stopPropagation()}
                 onClick={() => setMediaBrowserViewMode("folders")}
                 className={mediaBrowserSection === "library" && mediaBrowserViewMode === "folders" ? "is-active" : ""}
               >
                 folders
               </button>
               <button
-                onMouseDown={(event) => event.stopPropagation()}
                 onClick={() => setMediaBrowserSection("library")}
                 className={mediaBrowserSection === "library" ? "is-active" : ""}
               >
                 library
               </button>
               <button
-                onMouseDown={(event) => event.stopPropagation()}
                 onClick={() => {
                   setMediaBrowserSection("podcasts");
                   void refreshPodcastSuggestions();
@@ -4083,12 +4477,6 @@ function App() {
                 podcasts
               </button>
             </div>
-            <button
-              onMouseDown={(event) => event.stopPropagation()}
-              onClick={() => setMediaBrowserOpen(false)}
-            >
-              close
-            </button>
           </div>
           {mediaBrowserSection === "podcasts" ? (
             <section className="podcast-panel">
@@ -4146,7 +4534,6 @@ function App() {
                               return;
                             }
                             playMediaAtIndex(libraryIndex);
-                            setMediaBrowserOpen(false);
                           }}
                         >
                           <div
@@ -4210,7 +4597,6 @@ function App() {
                               return;
                             }
                             playMediaAtIndex(libraryIndex);
-                            setMediaBrowserOpen(false);
                           }}
                         >
                           <div
@@ -4238,146 +4624,74 @@ function App() {
           )}
         </section>
       )}
-      {(nowPlayingPath || youtubeNowPlaying) && (
-        <section className="mini-player-floating">
-          <div className="mini-player-top">
-            <div
-              className={`mini-cover ${mediaIsPlaying ? "mini-cover-spin" : ""}`}
-              style={
-                artworkUrl
-                  ? ({ backgroundImage: `url("${artworkUrl}")` } as CSSProperties)
-                  : undefined
-              }
-            />
-            <div className="mini-meta">
-              <p className="mini-title">{currentMediaLabel ?? "Now playing"}</p>
-              <div className="mini-bars">
-                <span />
-                <span />
-                <span />
-                <span />
-                <span />
-              </div>
-            </div>
-            <button className="mini-close-btn" onClick={stopMediaPlayback} title="Close player">
-              ✕
-            </button>
-          </div>
-          <div className="mini-controls">
-            <button onClick={toggleMediaShuffle} title="Shuffle">
-              {mediaShuffle ? "🔀" : "➡"}
-            </button>
-            <button onClick={playPreviousMedia} title="Previous">
-              ⏮
-            </button>
-            <button onClick={toggleMediaPlayPause} title="Play/Pause">
-              {mediaIsPlaying ? "⏸" : "▶"}
-            </button>
-            <button onClick={playNextMedia} title="Next">
-              ⏭
-            </button>
-            <button onClick={toggleRepeatMode} title="Repeat">
-              {repeatMode === "one" ? "🔂" : "🔁"}
-            </button>
-            <button onClick={toggleOnlineStreaming} title="Online streaming">
-              {onlineStreamingEnabled ? "🌐" : "⦸"}
-            </button>
-            {nowPlayingSource === "youtube" && (
-              <button onClick={() => void downloadCurrentStream()} title="Download current stream">
-                ⬇
-              </button>
-            )}
-          </div>
-          {nowPlayingSource === "youtube" && youtubeNowPlaying ? (
-            youtubePlaybackMode === "direct" && youtubeDirectUrl ? (
-              <video
-                ref={youtubeDirectPlayerRef}
-                className="mini-media-element mini-media-video"
-                src={youtubeDirectUrl}
-                autoPlay
-                onPlay={() => setMediaIsPlaying(true)}
-                onPause={() => setMediaIsPlaying(false)}
-                onEnded={handleMediaEnded}
-                onLoadedMetadata={(event) => ensureAudibleMedia(event.currentTarget)}
-                onError={async () => {
-                  const embedUrl = toYouTubeEmbedUrl(youtubeNowPlaying.url);
-                  if (embedUrl) {
-                    setYoutubePlaybackMode("embed");
-                    setYoutubeEmbedUrl(embedUrl);
-                    setYoutubeDirectUrl(null);
-                    setMediaIsPlaying(true);
-                    pushLog("direct stream failed. switched to embed mode.", "system");
-                    return;
-                  }
-                  setMediaIsPlaying(false);
-                  pushLog("youtube playback failed for this video (blocked/unavailable).", "error");
-                }}
-              />
-            ) : youtubeEmbedUrl ? (
-              <iframe
-                className="mini-youtube-frame"
-                src={youtubeEmbedUrl}
-                title={`youtube-stream-${youtubeNowPlaying.id}`}
-                allow="autoplay; encrypted-media; picture-in-picture"
-                allowFullScreen={false}
-              />
-            ) : (
-              <div className="mini-stream-paused">youtube stream paused</div>
-            )
-          ) : nowPlayingIsAudio ? (
-            <audio
-              ref={audioPlayerRef}
-              className="mini-media-element mini-media-audio"
-              src={toFileUrl(nowPlayingPath ?? "")}
-              autoPlay
-              onPlay={() => setMediaIsPlaying(true)}
-              onPause={() => setMediaIsPlaying(false)}
-              onEnded={handleMediaEnded}
-              onLoadedMetadata={(event) => ensureAudibleMedia(event.currentTarget)}
-              onError={() => {
-                setMediaIsPlaying(false);
-                pushLog("audio playback failed: unsupported file/source.", "error");
-              }}
-            />
-          ) : (
-            <video
-              ref={videoPlayerRef}
-              className="mini-media-element mini-media-video"
-              src={toFileUrl(nowPlayingPath ?? "")}
-              autoPlay
-              onPlay={() => setMediaIsPlaying(true)}
-              onPause={() => setMediaIsPlaying(false)}
-              onEnded={handleMediaEnded}
-              onLoadedMetadata={(event) => ensureAudibleMedia(event.currentTarget)}
-              onError={() => {
-                setMediaIsPlaying(false);
-                pushLog("video playback failed: unsupported file/source.", "error");
-              }}
-            />
-          )}
-          {onlineStreamingEnabled && navigator.onLine && (
-            <div className="mini-suggestions">
-              <p className="mini-suggestions-title">suggestions</p>
-              {streamSuggestionsLoading ? (
-                <p className="mini-suggestions-empty">loading...</p>
-              ) : streamSuggestions.length === 0 ? (
-                <p className="mini-suggestions-empty">none</p>
-              ) : (
-                streamSuggestions.map((item) => (
-                  <button
-                    key={item.id}
-                    className="mini-suggestion-item"
-                    onClick={() => playYoutubeResult(item)}
-                    title={`${item.title}${item.uploader ? ` — ${item.uploader}` : ""}`}
-                  >
-                    {item.title}
-                  </button>
-                ))
-              )}
-            </div>
-          )}
-        </section>
-      )}
+      <MiniPlayer
+        visible={Boolean(nowPlayingPath || youtubeNowPlaying)}
+        layoutMode="inline"
+        hiddenKeepAlive={playerPinned}
+        artworkUrl={artworkUrl}
+        currentMediaLabel={currentMediaLabel ?? null}
+        mediaIsPlaying={mediaIsPlaying}
+        mediaShuffle={mediaShuffle}
+        repeatMode={repeatMode}
+        onlineStreamingEnabled={onlineStreamingEnabled}
+        nowPlayingSource={nowPlayingSource}
+        youtubeNowPlaying={youtubeNowPlaying}
+        youtubeEmbedUrl={youtubeEmbedUrl}
+        youtubeDirectUrl={youtubeDirectUrl}
+        youtubePlaybackMode={youtubePlaybackMode}
+        nowPlayingIsAudio={nowPlayingIsAudio}
+        nowPlayingPath={nowPlayingPath}
+        audioRef={audioPlayerRef}
+        videoRef={videoPlayerRef}
+        youtubeDirectRef={youtubeDirectPlayerRef}
+        toFileUrl={toFileUrl}
+        handleMediaEnded={handleMediaEnded}
+        ensureAudibleMedia={ensureAudibleMedia}
+        onStop={stopMediaPlayback}
+        onToggleShuffle={toggleMediaShuffle}
+        onPrevious={playPreviousMedia}
+        onTogglePlayPause={toggleMediaPlayPause}
+        onNext={playNextMedia}
+        onToggleRepeat={toggleRepeatMode}
+        onToggleOnline={toggleOnlineStreaming}
+        onDownloadCurrentStream={() => void downloadCurrentStream()}
+        onPlaySuggestion={(item) =>
+          playYoutubeResult({
+            id: item.id,
+            title: item.title,
+            url: item.url,
+            uploader: item.uploader,
+            duration: null,
+          })
+        }
+        onYoutubeDirectError={async () => {
+          const embedUrl = youtubeNowPlaying ? toYouTubeEmbedUrl(youtubeNowPlaying.url) : null;
+          if (embedUrl) {
+            setYoutubePlaybackMode("embed");
+            setYoutubeEmbedUrl(embedUrl);
+            setYoutubeDirectUrl(null);
+            setMediaIsPlaying(true);
+            pushLog("direct stream failed. switched to embed mode.", "system");
+            return;
+          }
+          setMediaIsPlaying(false);
+          pushLog("youtube playback failed for this video (blocked/unavailable).", "error");
+        }}
+        onAudioError={() => {
+          setMediaIsPlaying(false);
+          pushLog("audio playback failed: unsupported file/source.", "error");
+        }}
+        onVideoError={() => {
+          setMediaIsPlaying(false);
+          pushLog("video playback failed: unsupported file/source.", "error");
+        }}
+        streamSuggestions={streamSuggestions}
+        streamSuggestionsLoading={streamSuggestionsLoading}
+        showSuggestions={onlineStreamingEnabled && navigator.onLine && !playerPinned}
+        showMediaElements={true}
+        isPinned={playerPinned}
+        onPinToggle={() => void togglePlayerPin()}
+      />
       <section className="toast-stack" aria-live="polite">
         {toasts.map((toast) => (
           <p key={toast.id} className={`toast-item tone-${toast.tone}`}>

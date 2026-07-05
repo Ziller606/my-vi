@@ -7,12 +7,15 @@ type AppSettings = {
   defaultFormat: DownloadFormat;
   defaultQuality: Quality;
   defaultMediaType: MediaType;
-  theme: "green" | "cyan" | "amber" | "white";
+  theme: "green" | "cyan" | "amber" | "white" | "blue" | "rose" | "purple" | "orange";
   faultyBackgroundEnabled: boolean;
   lyricsBackgroundEnabled: boolean;
   backgroundFxLevel: "low" | "medium" | "high";
   backgroundFxMood: "calm" | "normal" | "wild";
   autoSortByType: boolean;
+  autoSortMode: "none" | "media" | "idm";
+  grabConcurrency: number;
+  concurrentFragments: number;
   companionApiEnabled: boolean;
   companionApiPort: number;
   onlineStreamingEnabled: boolean;
@@ -29,6 +32,15 @@ type AppSettings = {
   youtubeAccessToken: string;
   youtubeRefreshToken: string;
   youtubeAccessTokenExpiresAt: number;
+  playerPinnedByDefault: boolean;
+  playerAlwaysOnTop: boolean;
+  playerAllWorkspaces: boolean;
+  playerWindowBounds: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null;
 };
 
 type VideoInfo = {
@@ -88,6 +100,9 @@ type RuntimeQueueTask = {
   quality: Quality;
   createdAt: number;
   videoId: string | null;
+  taskType: "yt-dlp" | "grab";
+  grabConcurrency?: number;
+  playlistGroupDir?: string;
 };
 
 type RuntimeQueueState = {
@@ -163,11 +178,35 @@ type DownloadOptions = {
   mediaType: MediaType;
   format: DownloadFormat;
   quality: Quality;
+  playlistGroupDir?: string;
+};
+
+type GrabOptions = {
+  requestId?: string;
+  url: string;
+  filename?: string;
+  outputDir?: string;
+  concurrency?: number;
+};
+
+type PlayerStateSnapshot = {
+  visible: boolean;
+  label: string | null;
+  source: "local" | "youtube" | null;
+  isPlaying: boolean;
+  isAudio: boolean;
+  artworkUrl: string | null;
+  onlineStreamingEnabled: boolean;
+  mediaShuffle: boolean;
+  repeatMode: "all" | "one";
+  canDownloadStream: boolean;
+  streamSuggestions: Array<{ id: string; title: string; uploader: string | null; url: string }>;
+  streamSuggestionsLoading: boolean;
 };
 
 interface Window {
   ytCliApi: {
-    requirements: () => Promise<{ ytDlpInstalled: boolean }>;
+    requirements: () => Promise<{ ytDlpInstalled: boolean; aria2cInstalled: boolean }>;
     loadSettings: () => Promise<AppSettings>;
     saveSettings: (settings: AppSettings) => Promise<AppSettings>;
     pickFolder: () => Promise<string | null>;
@@ -201,7 +240,27 @@ interface Window {
       source?: "youtube" | "spotify" | "both";
       limit?: number;
     }) => Promise<PodcastSuggestion[]>;
+    pinPlayerWindow: () => Promise<{ pinned: boolean }>;
+    unpinPlayerWindow: () => Promise<{ pinned: boolean }>;
+    isPlayerPinned: () => Promise<{ pinned: boolean }>;
+    setPlayerWindowBounds: (bounds: { x: number; y: number; width: number; height: number }) => Promise<{ ok: boolean }>;
+    sendPlayerState: (payload: PlayerStateSnapshot) => void;
+    sendPlayerControl: (payload: {
+      action:
+        | "playPause"
+        | "next"
+        | "previous"
+        | "toggleShuffle"
+        | "toggleRepeat"
+        | "toggleOnline"
+        | "stop"
+        | "downloadCurrentStream"
+        | "playSuggestion";
+      suggestionUrl?: string;
+    }) => void;
     startDownload: (options: DownloadOptions) => Promise<{ started: boolean }>;
+    startGrab: (options: GrabOptions) => Promise<{ started: boolean; requestId: string }>;
+    refreshUrl: (requestId: string, newUrl: string, force?: boolean) => Promise<{ ok: boolean; message?: string; canForce?: boolean }>;
     cancelDownload: (requestId: string) => Promise<{ cancelled: boolean }>;
     pauseDownload: (requestId: string) => Promise<{ paused: boolean }>;
     resumeDownload: (requestId: string) => Promise<{ resumed: boolean }>;
@@ -238,5 +297,20 @@ interface Window {
     onDownloadStopped: (callback: (event: DownloadStateEvent) => void) => () => void;
     onQueueState: (callback: (event: RuntimeQueueState) => void) => () => void;
     onCompanionCommand: (callback: (event: { command: string; source: "rest" | "ws" }) => void) => () => void;
+    onPlayerState: (callback: (event: PlayerStateSnapshot) => void) => () => void;
+    onPlayerControl: (callback: (event: {
+      action:
+        | "playPause"
+        | "next"
+        | "previous"
+        | "toggleShuffle"
+        | "toggleRepeat"
+        | "toggleOnline"
+        | "stop"
+        | "downloadCurrentStream"
+        | "playSuggestion";
+      suggestionUrl?: string;
+    }) => void) => () => void;
+    onPlayerPinned: (callback: (event: { pinned: boolean }) => void) => () => void;
   };
 }

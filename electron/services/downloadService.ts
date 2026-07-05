@@ -40,6 +40,8 @@ export type DownloadOptions = {
   format: DownloadFormat;
   quality: Quality;
   autotag?: boolean;
+  concurrentFragments?: number;
+  playlistGroupDir?: string;
 };
 
 type ProgressEvent = {
@@ -316,7 +318,10 @@ export function startDownload(
   options: DownloadOptions,
   events: DownloadEvents
 ): ManagedDownload {
-  const outputTemplate = `${options.outputDir}/%(title)s [%(id)s].%(ext)s`;
+  const baseDir = options.playlistGroupDir
+    ? `${options.outputDir}/${options.playlistGroupDir}`
+    : options.outputDir;
+  const outputTemplate = `${baseDir}/%(title)s [%(id)s].%(ext)s`;
   const formatArgs = buildFormatArgs(
     options.mediaType,
     options.format,
@@ -334,6 +339,8 @@ export function startDownload(
     "3",
     "--fragment-retries",
     "10",
+    "--concurrent-fragments",
+    String(options.concurrentFragments ?? 16),
     "--retries",
     "10",
     "--no-playlist",

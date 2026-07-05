@@ -22,7 +22,8 @@ export type PromptContext = {
     | "pausedown"
     | "resumedown"
     | "stopdown"
-    | "redodown";
+    | "redodown"
+    | "grab";
   step:
     | "url"
     | "searchQuery"

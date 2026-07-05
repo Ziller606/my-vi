@@ -28,6 +28,21 @@ type DownloadStateEvent = {
   requestId: string;
 };
 
+type PlayerStateSnapshot = {
+  visible: boolean;
+  label: string | null;
+  source: "local" | "youtube" | null;
+  isPlaying: boolean;
+  isAudio: boolean;
+  artworkUrl: string | null;
+  onlineStreamingEnabled: boolean;
+  mediaShuffle: boolean;
+  repeatMode: "all" | "one";
+  canDownloadStream: boolean;
+  streamSuggestions: Array<{ id: string; title: string; uploader: string | null; url: string }>;
+  streamSuggestionsLoading: boolean;
+};
+
 type QueueTask = {
   id: string;
   title: string;
@@ -115,8 +130,32 @@ const api = {
         topic: string;
       }>
     >,
+  pinPlayerWindow: () => ipcRenderer.invoke("player:pin") as Promise<{ pinned: boolean }>,
+  unpinPlayerWindow: () => ipcRenderer.invoke("player:unpin") as Promise<{ pinned: boolean }>,
+  isPlayerPinned: () => ipcRenderer.invoke("player:isPinned") as Promise<{ pinned: boolean }>,
+  setPlayerWindowBounds: (bounds: { x: number; y: number; width: number; height: number }) =>
+    ipcRenderer.invoke("player:setBounds", bounds) as Promise<{ ok: boolean }>,
+  sendPlayerState: (payload: PlayerStateSnapshot) =>
+    ipcRenderer.send("player:state:update", payload),
+  sendPlayerControl: (payload: {
+    action:
+      | "playPause"
+      | "next"
+      | "previous"
+      | "toggleShuffle"
+      | "toggleRepeat"
+      | "toggleOnline"
+      | "stop"
+      | "downloadCurrentStream"
+      | "playSuggestion";
+    suggestionUrl?: string;
+  }) => ipcRenderer.send("player:control", payload),
   startDownload: (options: DownloadOptions) =>
     ipcRenderer.invoke("download:start", options) as Promise<{ started: boolean }>,
+  startGrab: (options: { requestId?: string; url: string; filename?: string; outputDir?: string }) =>
+    ipcRenderer.invoke("download:grab", options) as Promise<{ started: boolean; requestId: string }>,
+  refreshUrl: (requestId: string, newUrl: string, force?: boolean) =>
+    ipcRenderer.invoke("download:refreshUrl", { requestId, newUrl, force }) as Promise<{ ok: boolean; message?: string; canForce?: boolean }>,
   cancelDownload: (requestId: string) =>
     ipcRenderer.invoke("download:cancel", requestId) as Promise<{ cancelled: boolean }>,
   pauseDownload: (requestId: string) =>
@@ -218,6 +257,48 @@ const api = {
     ) => callback(payload);
     ipcRenderer.on("companion:command", listener);
     return () => ipcRenderer.off("companion:command", listener);
+  },
+  onPlayerState: (callback: (event: PlayerStateSnapshot) => void) => {
+    const listener = (_evt: unknown, payload: PlayerStateSnapshot) => callback(payload);
+    ipcRenderer.on("player:state", listener);
+    return () => ipcRenderer.off("player:state", listener);
+  },
+  onPlayerControl: (callback: (event: {
+    action:
+      | "playPause"
+      | "next"
+      | "previous"
+      | "toggleShuffle"
+      | "toggleRepeat"
+      | "toggleOnline"
+      | "stop"
+      | "downloadCurrentStream"
+      | "playSuggestion";
+    suggestionUrl?: string;
+  }) => void) => {
+    const listener = (
+      _evt: unknown,
+      payload: {
+        action:
+          | "playPause"
+          | "next"
+          | "previous"
+          | "toggleShuffle"
+          | "toggleRepeat"
+          | "toggleOnline"
+          | "stop"
+          | "downloadCurrentStream"
+          | "playSuggestion";
+        suggestionUrl?: string;
+      }
+    ) => callback(payload);
+    ipcRenderer.on("player:control", listener);
+    return () => ipcRenderer.off("player:control", listener);
+  },
+  onPlayerPinned: (callback: (event: { pinned: boolean }) => void) => {
+    const listener = (_evt: unknown, payload: { pinned: boolean }) => callback(payload);
+    ipcRenderer.on("player:pinned", listener);
+    return () => ipcRenderer.off("player:pinned", listener);
   },
 };
 

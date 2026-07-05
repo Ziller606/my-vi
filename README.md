@@ -61,6 +61,19 @@ Podcast-related settings keys:
 - `podcasttopics` -> `show|clear|add <topic>|remove <topic>`
 - `youtubeid` -> Google OAuth client id
 
+Pinned player settings keys:
+
+- `playerpin` -> `on|off` (pin window by default on startup)
+- `playerontop` -> `on|off` (always-on-top behavior)
+- `playerallworkspaces` -> `on|off` (show across desktops/workspaces)
+- `playerresetpos` -> `yes` (reset pinned player window position/size)
+
+Mini-player pin behavior:
+
+- Use `📌` to pin into a separate window.
+- Pinned window remains visible when main terminal window is minimized.
+- Use `📍` to unpin and return mini-player to the main app.
+
 ### Companion API Mode
 
 Enable from terminal settings:

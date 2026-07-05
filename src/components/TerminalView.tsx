@@ -65,6 +65,8 @@ export function TerminalView({
   hasActiveSequence,
 }: TerminalViewProps) {
   const logContainerRef = useRef<HTMLDivElement | null>(null);
+  const playlistListRef = useRef<HTMLDivElement | null>(null);
+  const promptMenuListRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const element = logContainerRef.current;
@@ -73,6 +75,40 @@ export function TerminalView({
     }
     element.scrollTop = element.scrollHeight;
   }, [logs]);
+
+  useEffect(() => {
+    if (!playlistPicker.open) {
+      return;
+    }
+    const container = playlistListRef.current;
+    if (!container) {
+      return;
+    }
+    const active = container.querySelector<HTMLElement>(
+      `[data-playlist-item-index="${playlistPicker.activeIndex}"]`
+    );
+    if (!active) {
+      return;
+    }
+    active.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [playlistPicker.activeIndex, playlistPicker.open]);
+
+  useEffect(() => {
+    if (!promptMenu.open) {
+      return;
+    }
+    const container = promptMenuListRef.current;
+    if (!container) {
+      return;
+    }
+    const active = container.querySelector<HTMLElement>(
+      `[data-prompt-item-index="${promptMenu.activeIndex}"]`
+    );
+    if (!active) {
+      return;
+    }
+    active.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [promptMenu.activeIndex, promptMenu.open]);
 
   return (
     <section className="terminal">
@@ -102,13 +138,14 @@ export function TerminalView({
           <p className="picker-help">
             playlist picker: up/down move, space toggle, enter confirm, a all, n none, esc cancel
           </p>
-          <div className="picker-list">
+          <div className="picker-list" ref={playlistListRef}>
             {playlistPicker.items.map((item, index) => {
               const active = index === playlistPicker.activeIndex;
               const selected = playlistPicker.selectedIndexes.has(index);
               return (
                 <p
                   key={`${item.id}-${index}`}
+                  data-playlist-item-index={index}
                   className={`picker-item ${active ? "is-active" : ""}`}
                 >
                   [{selected ? "x" : " "}] {item.title}
@@ -123,11 +160,15 @@ export function TerminalView({
         <div className="picker-panel">
           <p className="picker-help">{promptMenu.help}</p>
           <p className="picker-help">menu: {promptMenu.title}</p>
-          <div className="picker-list">
+          <div className="picker-list" ref={promptMenuListRef}>
             {promptMenu.items.map((item, index) => {
               const active = index === promptMenu.activeIndex;
               return (
-                <p key={`${item}-${index}`} className={`picker-item ${active ? "is-active" : ""}`}>
+                <p
+                  key={`${item}-${index}`}
+                  data-prompt-item-index={index}
+                  className={`picker-item ${active ? "is-active" : ""}`}
+                >
                   [{active ? "x" : " "}] {item}
                 </p>
               );
